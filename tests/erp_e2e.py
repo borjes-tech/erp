@@ -32,10 +32,14 @@ class Session:
         self.cookies = {"aether_csrf": secrets.token_hex(16)}
         self.name = username
         self.post("/api/auth/login", {"username": username, "password": args.password})
-        self.post("/api/auth/org", {"org": args.org})
+        try:
+            self.post("/api/auth/org", {"org": args.org})
+        except Failed as failure:
+            if failure.status != 404:  # a single-organization server has no organization to choose
+                raise
 
-    def post(self, path, body):
-        request = urllib.request.Request(args.base + path, data=json.dumps(body).encode(), method="POST")
+    def post(self, path, body, method="POST"):
+        request = urllib.request.Request(args.base + path, data=json.dumps(body).encode(), method=method)
         request.add_header("content-type", "application/json")
         request.add_header("origin", args.base)
         request.add_header("x-csrf-token", self.cookies["aether_csrf"])
@@ -109,6 +113,15 @@ companies = owner.call("company", "list_companies", {})["rows"]
 company = next((c for c in companies if c.get("name") == "ERP Test Co"), None) or owner.call(
     "company", "create_company", {"name": "ERP Test Co", "currency_code": "USD"})
 CO = company["id"]
+# Stock and documents are kept per company: both people work in this one, whichever they were last in.
+members = {m["display_name"]: m["id"] for m in owner.call("company", "list_company_members", {})}
+for person in (owner, buyer):
+    try:
+        owner.call("company", "assign_company_user", {"company": CO, "user": members[person.name]})
+    except Failed as failure:
+        if "already has access" not in json.dumps(failure.data):
+            raise
+    person.post("/api/ui/company", {"id": CO}, method="PUT")
 supplier = owner.call("party", "create_organization", {"name": f"Supplier {RUN}", "is_supplier": True})
 customer = owner.call("party", "create_organization", {"name": f"Customer {RUN}", "is_customer": True})
 category = owner.call("erp_item", "create_category", {"code": f"cat{RUN}", "name": f"Goods {RUN}", "valuation_method": "average"})

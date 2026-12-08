@@ -22,6 +22,8 @@
 | **Books stay separate** | ERP never posts to the ledger. It announces events, and the accounting bridge turns them into entries. |
 | **Modular** | Each plugin has its own data, roles and design doc. |
 
+Several companies in one organization: each keeps its own data. See [the multi-company standard](../../docs/MULTI_COMPANY.md).
+
 ## What it covers
 
 **Items and pricing**
@@ -74,7 +76,7 @@ ERP does not post the books. Inventory emits `stock_posted`, `stock_voided` and 
 
 ## Not covered
 
-Barcode scanning, sampling plans and corrective actions, carrier rates and labels, wave picking, subcontracting, blanket orders, product variants and kits, multi-tax and withholding, finite-capacity scheduling, partial completion of one manufacturing order, forecast-driven planning, inter-company.
+Barcode scanning, sampling plans and corrective actions, carrier rates and labels, wave picking, subcontracting, blanket orders, product variants and kits, multi-tax and withholding, finite-capacity scheduling, partial completion of one manufacturing order, forecast-driven planning, transactions between companies (each company keeps its own stock, documents and numbering; the item catalogue, price lists and taxes are shared by the organization).
 
 ## Getting started
 

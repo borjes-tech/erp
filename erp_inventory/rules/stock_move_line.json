@@ -27,6 +27,7 @@
   "restrict": [
     {
       "name": "sealed",
+      "exempt_roles": ["via:self"],
       "operations": [
         "write",
         "delete"

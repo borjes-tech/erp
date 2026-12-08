@@ -4,31 +4,42 @@
 that stock, value and documents agree. Plain Python 3, no packages. It is the safety net for changes to money
 paths (taxes, numbering, valuation).
 
-## One-time setup (the `project/test` project)
+## One-time setup (the `projects/test` project)
+
+The open-source edition has one organization, `main`, made by `--init`.
 
 ```sh
-cd project/test
+cd projects/test
 A="../../aether/target/debug/aether -c aether.toml"
-$A --load-plugins ../../plugins/base ../../plugins/crm ../../plugins/erp
-$A --create-org "ERP Test" --org-db-name erp_test --username erp_owner --email erp_owner@test.local --password Test-pass-123
+P=../../plugins/borjestech
+$A --load-plugins $P/base $P/crm $P/erp
 for p in erp_item erp_pricing erp_inventory erp_procurement erp_manufacturing erp_selling erp_replenishment erp_quality erp_warehouse; do
-  $A --install-plugin $p --org erp_test
+  $A --install-plugin $p --org main
 done
-$A --create-user --username erp_buyer --email erp_buyer@test.local --password Test-pass-123 --org-db-name erp_test
-$A --grant-role erp_procurement.purchase_user --username erp_buyer --org erp_test
+for u in erp_owner erp_buyer; do
+  $A --create-user --username $u --email $u@test.local --password Test-pass-123 --org main
+done
+for r in org_admin company.company_owner erp_item.item_admin erp_pricing.pricing_admin erp_inventory.stock_admin \
+         erp_procurement.purchase_admin erp_manufacturing.mfg_admin erp_selling.sales_admin \
+         erp_replenishment.replenish_admin erp_quality.quality_admin erp_warehouse.wh_admin crm.crm_admin; do
+  $A --grant-role $r --username erp_owner --org main      # org_admin is held to a plugin's rules like any other role
+done
+$A --grant-role erp_procurement.purchase_user --username erp_buyer --org main
 ```
 
 After changing a plugin: `make` in its folder (or `make fast`), `--load-plugins` it again, then
-`--upgrade-plugin <name> --org erp_test`.
+`--upgrade-plugin <name> --org main`.
 
 ## Running
 
 ```sh
-python3 plugins/erp/tests/erp_e2e.py          # -v prints every call
+python3 plugins/borjestech/erp/tests/erp_e2e.py --org main          # -v prints every call
 ```
 
-It uses fresh items, parties and warehouses every run, so it can be run again and again. It exits 1 when a
-check fails. Sections 8 and 9 are skipped when `erp_quality` or `erp_warehouse` is not installed.
+Stock and documents are kept per company: the script gives both people access to "ERP Test Co" (made when
+missing) and works there. It uses fresh items, parties and warehouses every run, so it can be run again and
+again. It exits 1 when a check fails. Sections 8 and 9 are skipped when `erp_quality` or `erp_warehouse` is not
+installed.
 
 | Section | What it checks |
 |---|---|
@@ -45,6 +56,6 @@ check fails. Sections 8 and 9 are skipped when `erp_quality` or `erp_warehouse` 
 | 10 | with `gl_erp` installed: stock value, COGS, revenue, receivable and GRNI in the ledger move by exactly what the documents say, and the trial balance balances |
 
 Section 10 creates the accounts, journals and posting rules it needs from the `gl_erp` templates (install with
-`--load-plugins ../../plugins/accounting/{gl,gl_payment,gl_erp}` and `--install-plugin gl_erp --org erp_test`).
+`--load-plugins $P/accounting/{gl,gl_payment,gl_erp}` and `--install-plugin gl_erp --org main`).
 
 Not covered yet: the per-tax breakdown in the ledger, landed cost, counts, replenishment.
