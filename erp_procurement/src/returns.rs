@@ -5,7 +5,7 @@ use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
 use crate::common::{
-    allocate_number, dec, id_of, price_line, price_of, qty_of, require, require_user, text, today, Record,
+    set_line_qty, take_number, dec, id_of, price_line, price_of, qty_of, require, require_user, text, today, Record,
     MONEY_SCALE, PRICE_SCALE, QTY_SCALE,
 };
 use crate::orders::{next_match_seq, refresh_po_state};
@@ -78,7 +78,7 @@ fn do_return_to_supplier(input: ReturnToSupplier) -> Result<Value> {
         }),
     )?;
     let move_id = id_of(&stock_move)?.to_string();
-    let (number, next, counter_id) = allocate_number(&company_id, "RET", &return_date)?;
+    let number = take_number(&company_id, "RET", &return_date)?;
     let mut doc = json!({
         "company": company_id,
         "po": input.po,
@@ -152,16 +152,21 @@ fn do_return_to_supplier(input: ReturnToSupplier) -> Result<Value> {
     // Stock first: nothing changes on the order if the post is refused (e.g. not enough on hand).
     let posted: Record = plugins::call("erp_inventory", "post_move", &json!({ "id": move_id }))?;
     let mut tx = db::transaction()
-        .update("purchase_counter", &counter_id, &json!({ "next": next + 1 }))
         .update("purchase_return", &ret_id, &json!({ "state": "posted" }));
-    let mut running: std::collections::HashMap<String, (Decimal, Decimal)> = std::collections::HashMap::new();
+    let mut running: std::collections::HashMap<String, (Decimal, Decimal, Decimal, Decimal)> = std::collections::HashMap::new();
     for row in &planned {
-        let entry = running.entry(row.po_line_id.clone()).or_insert((row.received, row.returned));
+        let entry = running.entry(row.po_line_id.clone()).or_insert((row.received, row.returned, row.received, row.returned));
         entry.0 = entry.0.checked_sub(row.qty)?;
         entry.1 = entry.1.checked_add(row.qty)?;
     }
-    for (line_id, (received, returned)) in &running {
-        tx = tx.update("po_line", line_id, &json!({ "qty_received": received, "qty_returned": returned }));
+    // Guarded by what the lines held when read, so a receipt or return at the same moment is not overwritten.
+    for (line_id, (received, returned, was_received, was_returned)) in &running {
+        tx = tx.update_if(
+            "po_line",
+            line_id,
+            &json!({ "qty_received": received, "qty_returned": returned }),
+            &json!({ "qty_received": was_received, "qty_returned": was_returned }),
+        );
     }
     tx.run().map_err(|e| e.or("could not finish the return"))?;
     for row in &planned {
@@ -196,7 +201,7 @@ fn do_create_debit_note(input: CreateDebitNote) -> Result<Record> {
         }
         None => today()?,
     };
-    let (number, next, counter_id) = allocate_number(&company_id, "DN", &bill_date)?;
+    let number = take_number(&company_id, "DN", &bill_date)?;
     let mut header = json!({
         "company": company_id,
         "supplier": text(&bill, "supplier"),
@@ -266,12 +271,11 @@ fn do_create_debit_note(input: CreateDebitNote) -> Result<Record> {
         // The order line is billable again for what was credited.
         if let Some(po_line_id) = text(&bill_line, "po_line") {
             let po_line = require("po_line", po_line_id, "order line")?;
-            let billed = qty_of(&po_line, "qty_billed")?.checked_sub(qty)?;
-            let _: Option<Record> = db::update("po_line", po_line_id, &json!({ "qty_billed": billed }))?;
+            let was = qty_of(&po_line, "qty_billed")?;
+            set_line_qty("po_line", po_line_id, "qty_billed", was, was.checked_sub(qty)?)?;
         }
     }
     db::transaction()
-        .update("purchase_counter", &counter_id, &json!({ "next": next + 1 }))
         .update(
             "purchase_bill",
             &note_id,

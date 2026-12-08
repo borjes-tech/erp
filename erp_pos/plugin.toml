@@ -2,7 +2,7 @@
 name = "erp_pos"
 icon_path = "assets/logo.svg"
 label = "Point of sale"
-version = "0.1.0"
+version = "0.1.1"
 description = "Counter sales: cashier sessions, a cart priced from the price list, payment, and stock issued from a warehouse."
 long_description = """
 A manager sets up a profile (company, warehouse, price list). A cashier opens a session with a float, rings up sales

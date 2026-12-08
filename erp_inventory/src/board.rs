@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use aether_sdk::dates::{Duration, NaiveDate};
+use aether_sdk::db::Filter;
 use aether_sdk::prelude::*;
 
 use crate::board_kit::*;
@@ -30,7 +31,6 @@ struct DrillInput {
 }
 
 const ROWS: usize = 10;
-const LAYER_LIMIT: u32 = 20_000;
 const AGE_BANDS: &[&str] = &["Up to 30 days", "31 to 90 days", "91 to 180 days", "181 to 365 days", "Over a year"];
 
 fn age_band(days: i64) -> usize {
@@ -55,7 +55,6 @@ pub(crate) struct Held {
 
 pub(crate) struct Data {
     pub(crate) held: Vec<Held>,
-    pub(crate) truncated: bool,
     pub(crate) company: String,
     pub(crate) currency: String,
     pub(crate) company_filter: Value,
@@ -69,8 +68,8 @@ pub(crate) fn name_in(map: &BTreeMap<String, String>, id: &str) -> String {
 }
 
 pub(crate) fn load(filters: Option<&Value>) -> Result<Data> {
-    let layers: Vec<Record> = db::find("stock_layer").limit(LAYER_LIMIT).all()?;
-    let truncated = layers.len() as u32 >= LAYER_LIMIT;
+    // Only layers with stock left: a consumed layer holds nothing, and they are most of the table.
+    let layers = crate::common::all_pages("stock_layer", Filter::gt("remaining_qty", 0))?;
     // The company: the one picked, else the one with most layers.
     let mut by_company: BTreeMap<String, usize> = BTreeMap::new();
     for l in &layers {
@@ -126,7 +125,7 @@ pub(crate) fn load(filters: Option<&Value>) -> Result<Data> {
         .filter_map(|w| Some((key(text(w, "id")?).to_string(), text(w, "name")?.to_string())))
         .collect();
     Ok(Data {
-        held, truncated,
+        held,
         currency,
         company_filter: json!({ "name": "company", "label": "Company", "kind": "select", "value": [company.clone()], "options": options }),
         company,
@@ -156,7 +155,7 @@ fn board(input: BoardInput) -> Result<Value> {
 
     // Lots that expire soon, with what is left of them.
     let soon = today_d + Duration::days(30);
-    let master: Vec<Record> = db::find("stock_lot").limit(20_000).all()?;
+    let master = crate::common::all_pages("stock_lot", Filter::lte("expiry_date", soon.format("%Y-%m-%d").to_string()))?;
     let mut expiring: Vec<(NaiveDate, Value)> = Vec::new();
     let mut expired_count = 0usize;
     for lot in master.iter().filter(|l| text(l, "company") == Some(d.company.as_str())) {
@@ -224,7 +223,12 @@ fn board(input: BoardInput) -> Result<Value> {
     );
 
     // Movement in the period: posted receipts in against issues out, by month.
-    let moves: Vec<Record> = db::find::<Record>("stock_move").filter("state", "posted").limit(20_000).all()?;
+    let moves = crate::common::all_pages(
+        "stock_move",
+        Filter::eq("state", "posted")
+            .and(Filter::gte("posting_date", from.format("%Y-%m-%d").to_string()))
+            .and(Filter::lte("posting_date", to.format("%Y-%m-%d").to_string())),
+    )?;
     let months = months_in(from, to);
     let (mut receipts, mut issues) = (vec![0.0; months.len()], vec![0.0; months.len()]);
     for m in moves.iter().filter(|m| text(m, "company") == Some(d.company.as_str()) && in_range(text(m, "posting_date"), from, to)) {
@@ -249,9 +253,6 @@ fn board(input: BoardInput) -> Result<Value> {
     }
     if d.held.is_empty() {
         items.push(text_card("empty", "No stock yet", "Stock appears here once a receipt or an opening balance is posted."));
-    }
-    if d.truncated {
-        items.push(text_card("truncated", "Showing part of the stock", "There are more open layers than this board reads at once; the figures cover the first 20,000."));
     }
     Ok(json!({
         "title": "Inventory overview", "description": format!("{} · {} to {}", d.currency, day(from), day(to)), "refresh_secs": 300,

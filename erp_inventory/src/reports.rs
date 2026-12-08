@@ -27,18 +27,20 @@ struct Filter {
     as_of: Option<String>,
 }
 
+/// Every layer that still holds stock, read a page at a time so the totals are never cut short. Used-up layers
+/// add nothing to on-hand or ageing, so they are not read.
 fn layers(f: &Filter) -> Result<Vec<Record>> {
-    let mut q = db::find::<Record>("stock_layer").limit(5000);
+    let mut condition = aether_sdk::db::Filter::gt("remaining_qty", 0);
     if let Some(c) = f.company.as_deref().filter(|c| !c.is_empty()) {
-        q = q.filter("company", c);
+        condition = condition.and(aether_sdk::db::Filter::eq("company", c));
     }
     if let Some(w) = f.warehouse.as_deref().filter(|w| !w.is_empty()) {
-        q = q.filter("warehouse", w);
+        condition = condition.and(aether_sdk::db::Filter::eq("warehouse", w));
     }
     if let Some(i) = f.item.as_deref().filter(|i| !i.is_empty()) {
-        q = q.filter("item", i);
+        condition = condition.and(aether_sdk::db::Filter::eq("item", i));
     }
-    q.all()
+    crate::common::all_pages("stock_layer", condition)
 }
 
 /// On-hand quantity and value per item and warehouse, from open layers.

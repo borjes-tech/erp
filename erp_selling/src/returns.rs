@@ -5,7 +5,7 @@ use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
 use crate::common::{
-    allocate_number, dec, id_of, price_line, price_of, qty_of, require, require_user, text, today, Record, MONEY_SCALE,
+    set_line_qty, take_number, dec, id_of, price_line, price_of, qty_of, require, require_user, text, today, Record, MONEY_SCALE,
     PRICE_SCALE, QTY_SCALE,
 };
 use crate::orders::refresh_so_state;
@@ -152,7 +152,7 @@ fn do_return_from_customer(input: ReturnFromCustomer) -> Result<Value> {
         }),
     )?;
     let move_id = id_of(&stock_move)?.to_string();
-    let (number, next, counter_id) = allocate_number(&company_id, "SRET", &return_date)?;
+    let number = take_number(&company_id, "SRET", &return_date)?;
     let mut doc = json!({
         "company": company_id,
         "so": input.so,
@@ -200,7 +200,6 @@ fn do_return_from_customer(input: ReturnFromCustomer) -> Result<Value> {
         *t = t.checked_add(row.qty)?;
     }
     let mut tx = db::transaction()
-        .update("sales_counter", &counter_id, &json!({ "next": next + 1 }))
         .update("sales_return", &ret_id, &json!({ "state": "posted" }));
     for (line_id, qty) in &totals {
         let line = require("so_line", line_id, "order line")?;
@@ -239,7 +238,7 @@ fn do_create_credit_note(input: CreateCreditNote) -> Result<Record> {
         }
         None => today()?,
     };
-    let (number, next, counter_id) = allocate_number(&company_id, "CN", &invoice_date)?;
+    let number = take_number(&company_id, "CN", &invoice_date)?;
     let mut header = json!({
         "company": company_id,
         "customer": text(&invoice, "customer"),
@@ -309,12 +308,11 @@ fn do_create_credit_note(input: CreateCreditNote) -> Result<Record> {
         credited_now.insert(line_id, in_this.checked_add(qty)?);
         if let Some(so_line_id) = text(&inv_line, "so_line") {
             let so_line = require("so_line", so_line_id, "order line")?;
-            let invoiced = qty_of(&so_line, "qty_invoiced")?.checked_sub(qty)?;
-            let _: Option<Record> = db::update("so_line", so_line_id, &json!({ "qty_invoiced": invoiced }))?;
+            let was = qty_of(&so_line, "qty_invoiced")?;
+            set_line_qty("so_line", so_line_id, "qty_invoiced", was, was.checked_sub(qty)?)?;
         }
     }
     db::transaction()
-        .update("sales_counter", &counter_id, &json!({ "next": next + 1 }))
         .update(
             "sales_invoice",
             &note_id,

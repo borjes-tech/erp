@@ -5,7 +5,7 @@ use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
 use crate::common::{
-    allocate_number, company_currency_code, id_of, money_of, price_line, price_of, qty_of, require, require_reader,
+    set_line_qty, numbered, take_number, company_currency_code, id_of, money_of, price_line, price_of, qty_of, require, require_reader,
     require_supplier, require_user, sum_lines, text, today, Record, MONEY_SCALE, PRICE_SCALE, QTY_SCALE,
 };
 use crate::match_status::{header_release, line_release};
@@ -387,11 +387,11 @@ fn do_confirm_po(input: Id) -> Result<Record> {
 fn release_po(po: &Record, id: &str) -> Result<Record> {
     let company_id = text(po, "company").unwrap_or_default();
     let order_date = text(po, "order_date").unwrap_or_default();
-    let (number, next, counter_id) = allocate_number(company_id, "PO", order_date)?;
-    db::transaction()
-        .update("purchase_counter", &counter_id, &json!({ "next": next + 1 }))
-        .update("po", id, &json!({ "state": "confirmed", "number": number }))
-        .run()?;
+    let was = text(po, "state").unwrap_or("draft").to_string();
+    numbered(company_id, "PO", order_date, |number| {
+        db::transaction().update_if("po", id, &json!({ "state": "confirmed", "number": number }), &json!({ "state": was }))
+    })
+    .map_err(|e| if db::is_changed_since_read(&e) { Error::msg("the order was confirmed at the same moment") } else { e })?;
     require("po", id, "purchase order")
 }
 
@@ -474,7 +474,7 @@ fn do_receive_po(input: ReceivePo) -> Result<Value> {
     )?;
     let move_id = id_of(&stock_move)?.to_string();
 
-    let (number, next, counter_id) = allocate_number(&company_id, "PR", &receipt_date)?;
+    let number = take_number(&company_id, "PR", &receipt_date)?;
     let receipt: Record = db::create(
         "purchase_receipt",
         &json!({
@@ -574,11 +574,10 @@ fn do_receive_po(input: ReceivePo) -> Result<Value> {
     // Stock first — qty_received stays unchanged if post fails.
     let posted: Record = plugins::call("erp_inventory", "post_move", &json!({ "id": move_id }))?;
     let mut tx = db::transaction()
-        .update("purchase_counter", &counter_id, &json!({ "next": next + 1 }))
         .update("purchase_receipt", &receipt_id, &json!({ "state": "posted" }));
     for row in &planned {
         let new_recv = row.already.checked_add(row.qty)?;
-        tx = tx.update("po_line", &row.po_line_id, &json!({ "qty_received": new_recv }));
+        tx = tx.update_if("po_line", &row.po_line_id, &json!({ "qty_received": new_recv }), &json!({ "qty_received": row.already }));
     }
     tx.run().map_err(|e| e.or("could not finish the receipt"))?;
     let po = refresh_po_state(&input.po)?;
@@ -644,7 +643,7 @@ fn do_create_bill(input: CreateBill) -> Result<Record> {
         }
         None => today()?,
     };
-    let (number, next, counter_id) = allocate_number(&company_id, "BILL", &bill_date)?;
+    let number = take_number(&company_id, "BILL", &bill_date)?;
     let bill: Record = db::create(
         "purchase_bill",
         &json!({
@@ -730,11 +729,10 @@ fn do_create_bill(input: CreateBill) -> Result<Record> {
                 "seq": seq,
             }),
         )?;
-        let billed = qty_of(&po_line, "qty_billed")?.checked_add(qty)?;
-        let _: Option<Record> = db::update("po_line", id_of(&po_line)?, &json!({ "qty_billed": billed }))?;
+        let was = qty_of(&po_line, "qty_billed")?;
+        set_line_qty("po_line", id_of(&po_line)?, "qty_billed", was, was.checked_add(qty)?)?;
     }
     db::transaction()
-        .update("purchase_counter", &counter_id, &json!({ "next": next + 1 }))
         .update(
             "purchase_bill",
             &bill_id,
@@ -1155,8 +1153,8 @@ fn do_update_bill_line(input: UpdateBillLine) -> Result<Record> {
     for m in &matches {
         let _: Option<Record> = db::update("purchase_match", id_of(m)?, &json!({ "qty": qty }))?;
     }
-    let billed = qty_of(&po_line, "qty_billed")?.checked_sub(old_qty)?.checked_add(qty)?;
-    let _: Option<Record> = db::update("po_line", id_of(&po_line)?, &json!({ "qty_billed": billed }))?;
+    let was = qty_of(&po_line, "qty_billed")?;
+    set_line_qty("po_line", id_of(&po_line)?, "qty_billed", was, was.checked_sub(old_qty)?.checked_add(qty)?)?;
     recompute_bill(&bill_id)?;
     Ok(updated)
 }
@@ -1223,8 +1221,8 @@ fn do_add_bill_line(input: AddBillLine) -> Result<Record> {
             "seq": seq,
         }),
     )?;
-    let billed = qty_of(&po_line, "qty_billed")?.checked_add(qty)?;
-    let _: Option<Record> = db::update("po_line", id_of(&po_line)?, &json!({ "qty_billed": billed }))?;
+    let was = qty_of(&po_line, "qty_billed")?;
+    set_line_qty("po_line", id_of(&po_line)?, "qty_billed", was, was.checked_add(qty)?)?;
     recompute_bill(&input.bill)?;
     Ok(bline)
 }
@@ -1256,9 +1254,10 @@ fn release_bill_line(line: &Record) -> Result<()> {
     let line_id = id_of(line)?;
     if let Some(pl) = text(line, "po_line") {
         if let Some(po_line) = db::get::<Record>("po_line", pl)? {
-            let back = qty_of(&po_line, "qty_billed")?.checked_sub(qty_of(line, "qty")?)?;
+            let was = qty_of(&po_line, "qty_billed")?;
+            let back = was.checked_sub(qty_of(line, "qty")?)?;
             let back = if back.is_negative() { Decimal::zero(QTY_SCALE) } else { back };
-            let _: Option<Record> = db::update("po_line", pl, &json!({ "qty_billed": back }))?;
+            set_line_qty("po_line", pl, "qty_billed", was, back)?;
         }
     }
     let matches: Vec<Record> = db::find("purchase_match").filter("bill_line", line_id).limit(10).all()?;

@@ -2,7 +2,7 @@
 name = "erp_procurement"
 icon_path = "assets/logo.svg"
 label = "Procurement"
-version = "0.1.0"
+version = "0.1.1"
 description = "RFQ, purchase orders, receipts into stock, bills and three-way match."
 long_description = """
 Request quotations, convert to a purchase order, receive into the stock ledger through

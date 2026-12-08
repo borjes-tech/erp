@@ -5,7 +5,7 @@ use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
 use crate::common::{
-    allocate_number, company_currency_code, dec, id_of, money_of, price_line, price_of, qty_of, require, require_customer,
+    set_line_qty, numbered, take_number, company_currency_code, dec, id_of, money_of, price_line, price_of, qty_of, require, require_customer,
     require_reader, require_user, sum_lines, text, today, Record, MONEY_SCALE, PRICE_SCALE, QTY_SCALE,
 };
 
@@ -571,11 +571,10 @@ fn do_confirm_so(input: Id) -> Result<Record> {
     crate::quotes::enforce_credit(&so)?;
     let company_id = text(&so, "company").unwrap_or_default();
     let date = text(&so, "order_date").unwrap_or_default();
-    let (number, next, counter_id) = allocate_number(company_id, "SO", date)?;
-    db::transaction()
-        .update("sales_counter", &counter_id, &json!({ "next": next + 1 }))
-        .update("so", &input.id, &json!({ "state": "confirmed", "number": number }))
-        .run()?;
+    numbered(company_id, "SO", date, |number| {
+        db::transaction().update_if("so", &input.id, &json!({ "state": "confirmed", "number": number }), &json!({ "state": "draft" }))
+    })
+    .map_err(|e| if db::is_changed_since_read(&e) { Error::msg("the order was confirmed at the same moment") } else { e })?;
     let confirmed = require("so", &input.id, "sales order")?;
     if crate::quotes::reserve_on_confirm(company_id)? {
         // The order is confirmed either way; a failed hold is visible on the stock card and can be redone.
@@ -627,7 +626,7 @@ fn do_deliver_so(input: DeliverSo) -> Result<Value> {
         }),
     )?;
     let move_id = id_of(&stock_move)?.to_string();
-    let (number, next, counter_id) = allocate_number(&company_id, "SD", &delivery_date)?;
+    let number = take_number(&company_id, "SD", &delivery_date)?;
     let delivery: Record = db::create(
         "sales_delivery",
         &json!({
@@ -721,11 +720,10 @@ fn do_deliver_so(input: DeliverSo) -> Result<Value> {
 
     let posted: Record = plugins::call("erp_inventory", "post_move", &json!({ "id": move_id }))?;
     let mut tx = db::transaction()
-        .update("sales_counter", &counter_id, &json!({ "next": next + 1 }))
         .update("sales_delivery", &delivery_id, &json!({ "state": "posted" }));
     for row in &planned {
         let new_d = row.already.checked_add(row.qty)?;
-        tx = tx.update("so_line", &row.so_line_id, &json!({ "qty_delivered": new_d }));
+        tx = tx.update_if("so_line", &row.so_line_id, &json!({ "qty_delivered": new_d }), &json!({ "qty_delivered": row.already }));
     }
     tx.run().map_err(|e| e.or("could not finish the delivery"))?;
     // The goods are out: what they were holding goes back. Stock is already posted, so a failure here
@@ -761,7 +759,7 @@ fn do_create_invoice(input: CreateInvoice) -> Result<Record> {
         }
         None => today()?,
     };
-    let (number, next, counter_id) = allocate_number(&company_id, "SINV", &invoice_date)?;
+    let number = take_number(&company_id, "SINV", &invoice_date)?;
     let invoice: Record = db::create(
         "sales_invoice",
         &json!({
@@ -831,10 +829,9 @@ fn do_create_invoice(input: CreateInvoice) -> Result<Record> {
         }
         let _: Record = db::create("sales_invoice_line", &data)?;
         let new_inv = invoiced.checked_add(qty)?;
-        let _: Option<Record> = db::update("so_line", id_of(&so_line)?, &json!({ "qty_invoiced": new_inv }))?;
+        set_line_qty("so_line", id_of(&so_line)?, "qty_invoiced", invoiced, new_inv)?;
     }
     db::transaction()
-        .update("sales_counter", &counter_id, &json!({ "next": next + 1 }))
         .update(
             "sales_invoice",
             &invoice_id,
@@ -1236,8 +1233,7 @@ fn do_update_invoice_line(input: UpdateInvoiceLine) -> Result<Record> {
         &json!({ "qty": qty, "unit_price": unit_price, "amount": priced.net, "tax_amount": priced.tax }),
     )?
     .ok_or_else(|| Error::msg("the line is gone"))?;
-    let _: Option<Record> =
-        db::update("so_line", id_of(&so_line)?, &json!({ "qty_invoiced": invoiced_elsewhere.checked_add(qty)? }))?;
+    set_line_qty("so_line", id_of(&so_line)?, "qty_invoiced", qty_of(&so_line, "qty_invoiced")?, invoiced_elsewhere.checked_add(qty)?)?;
     recompute_invoice(&invoice_id)?;
     Ok(updated)
 }
@@ -1297,7 +1293,7 @@ fn do_add_invoice_line(input: AddInvoiceLine) -> Result<Record> {
         data["tax"] = json!(t);
     }
     let line: Record = db::create("sales_invoice_line", &data).map_err(|e| e.or("could not add the line"))?;
-    let _: Option<Record> = db::update("so_line", id_of(&so_line)?, &json!({ "qty_invoiced": invoiced.checked_add(qty)? }))?;
+    set_line_qty("so_line", id_of(&so_line)?, "qty_invoiced", invoiced, invoiced.checked_add(qty)?)?;
     recompute_invoice(&input.invoice)?;
     Ok(line)
 }
@@ -1328,9 +1324,10 @@ fn do_list_invoiceable_lines(input: Id) -> Result<Vec<Value>> {
 fn release_invoice_line(line: &Record) -> Result<()> {
     if let Some(sl) = text(line, "so_line") {
         if let Some(so_line) = db::get::<Record>("so_line", sl)? {
-            let back = qty_of(&so_line, "qty_invoiced")?.checked_sub(qty_of(line, "qty")?)?;
+            let was = qty_of(&so_line, "qty_invoiced")?;
+            let back = was.checked_sub(qty_of(line, "qty")?)?;
             let back = if back.is_negative() { Decimal::zero(QTY_SCALE) } else { back };
-            let _: Option<Record> = db::update("so_line", sl, &json!({ "qty_invoiced": back }))?;
+            set_line_qty("so_line", sl, "qty_invoiced", was, back)?;
         }
     }
     let _: Option<Record> = db::delete("sales_invoice_line", id_of(line)?)?;

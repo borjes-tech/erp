@@ -5,7 +5,7 @@ use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
 use crate::common::{
-    allocate_number, company_currency_code, dec, id_of, money_of, price_line, qty_of, require, require_admin, require_customer,
+    numbered, company_currency_code, dec, id_of, money_of, price_line, qty_of, require, require_admin, require_customer,
     require_reader, require_user, resolve_sell_price, text, today, Record, MONEY_SCALE, QTY_SCALE,
 };
 use crate::orders::{api_add_so_line, api_create_so};
@@ -390,12 +390,10 @@ fn do_send_quotation(input: Id) -> Result<Record> {
     if quote_lines(&input.id)?.is_empty() {
         return Err(Error::msg("add at least one line before sending"));
     }
-    let (number, next, counter_id) =
-        allocate_number(text(&quote, "company").unwrap_or_default(), "QT", text(&quote, "quote_date").unwrap_or_default())?;
-    db::transaction()
-        .update("sales_counter", &counter_id, &json!({ "next": next + 1 }))
-        .update("quotation", &input.id, &json!({ "state": "sent", "number": number }))
-        .run()?;
+    numbered(text(&quote, "company").unwrap_or_default(), "QT", text(&quote, "quote_date").unwrap_or_default(), |number| {
+        db::transaction().update_if("quotation", &input.id, &json!({ "state": "sent", "number": number }), &json!({ "state": "draft" }))
+    })
+    .map_err(|e| if db::is_changed_since_read(&e) { Error::msg("the quotation was sent at the same moment") } else { e })?;
     require("quotation", &input.id, "quotation")
 }
 

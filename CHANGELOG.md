@@ -2,6 +2,12 @@
 
 Notable changes to the Aether ERP plugins, newest first. Dates are commit dates.
 
+## 2026-12-08
+- `erp_pos` 0.1.1: a sale paid twice at once is paid once (the second payment's stock issue is taken back, retried until it is), and a sale voided twice at once is voided once.
+- `tests/erp_e2e.py`: new sections 12 (ten stock issues and six sales orders at the same moment) and 13 (point of sale). The test owner also needs `party.party_admin`, `currency.currency_admin` and `uom.uom_admin` (tests/README.md).
+- `erp_inventory` 0.1.1: posting, voiding and landed costs write stock layers, the counter and the move only if nobody changed them since they were read (retrying, or "try again"), so two issues at once can no longer both take the same stock, and stock documents never share a number. Reservations keep one row per demand. Open layers, the stock report and the dashboards read only layers with stock left, in pages, with no row cap.
+- `erp_selling` / `erp_procurement` 0.1.1: document numbers are taken atomically (no two documents share a number, the first number of a year is made once), confirming or sending checks the document is still in the state it was read in, and order-line quantities (delivered, received, invoiced, billed, returned) are only changed from the value they were read at.
+
 ## 2026-11-06
 - Overview boards and analytics for inventory, manufacturing and POS; line pages and docs.
 

@@ -5,7 +5,7 @@
 #
 # Usage: python3 erp_e2e.py [--base http://localhost:7890] [--org erp_test] [-v]
 # Every run makes fresh items, parties and warehouses, so it can run again on the same organization.
-import argparse, json, secrets, sys, urllib.error, urllib.request
+import argparse, json, secrets, sys, threading, urllib.error, urllib.request
 from decimal import Decimal
 
 ap = argparse.ArgumentParser()
@@ -428,6 +428,75 @@ owner.call("erp_selling", "add_so_line", {"so": so3["id"], "item": widget["id"],
 so3 = owner.call("erp_selling", "get_so", {"id": so3["id"]})["so"]
 check("a sales order with compound VAT + levy: subtotal 200, tax 31, total 231",
       d(so3["subtotal"]) == Decimal("200") and d(so3["tax_total"]) == Decimal("31") and d(so3["total"]) == Decimal("231"), so3)
+
+# ---------------------------------------------------------------------------------------------------------------
+print("12. at the same moment: stock is not taken twice, numbers are not given twice")
+
+
+def all_at_once(work):
+    """Run each callable in its own thread at once; the answers, or the Failed each raised."""
+    answers = [None] * len(work)
+
+    def run(i):
+        try:
+            answers[i] = work[i]()
+        except Failed as failure:
+            answers[i] = failure
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(len(work))]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    return answers
+
+
+racer = make_item("race", "Race")
+stock_in = owner.call("erp_inventory", "draft_receipt", {"company": CO, "posting_date": D0, "currency": "USD"})
+owner.call("erp_inventory", "add_line", {"move": stock_in["id"], "item": racer["id"], "qty": "10", "warehouse": WH, "unit_cost": "10.00"})
+owner.call("erp_inventory", "post_move", {"id": stock_in["id"]})
+issues = []
+for _ in range(10):
+    m = owner.call("erp_inventory", "draft_issue", {"company": CO, "posting_date": D0, "currency": "USD"})
+    owner.call("erp_inventory", "add_line", {"move": m["id"], "item": racer["id"], "qty": "2", "warehouse": WH})
+    issues.append(m["id"])
+answers = all_at_once([lambda i=i: owner.call("erp_inventory", "post_move", {"id": i}) for i in issues])
+posted = [a for a in answers if not isinstance(a, Failed)]
+q, v = on_hand(racer)
+check("ten issues of 2 from 10 on hand at once: at most five post and none goes negative",
+      len(posted) <= 5 and q == 10 - 2 * len(posted) and q >= 0, (len(posted), q))
+numbers = [p.get("number") for p in posted]
+check("the stock documents posted at once have different numbers", len(set(numbers)) == len(numbers), numbers)
+orders = []
+for _ in range(6):
+    o = owner.call("erp_selling", "create_so", {"company": CO, "customer": customer["id"], "currency": "USD", "order_date": D0, "warehouse": WH})
+    owner.call("erp_selling", "add_so_line", {"so": o["id"], "item": widget["id"], "qty": "1", "unit_price": "5.00"})
+    orders.append(o["id"])
+answers = all_at_once([lambda i=i: owner.call("erp_selling", "confirm_so", {"id": i}) for i in orders])
+numbers = [owner.call("erp_selling", "get_so", {"id": i})["so"].get("number") for i in orders]
+check("six sales orders confirmed at once get six different numbers",
+      not any(isinstance(a, Failed) for a in answers) and len(set(numbers)) == 6 and None not in numbers, (answers, numbers))
+
+# ---------------------------------------------------------------------------------------------------------------
+print("13. point of sale: a sale is paid once and voided once (only when erp_pos is installed)")
+if installed(owner, "erp_pos", "list_profiles"):
+    till = owner.call("erp_pos", "create_profile", {"company": CO, "name": f"Till {RUN}", "warehouse": WH, "currency": "USD"})
+    shift = owner.call("erp_pos", "open_session", {"profile": till["id"], "opening_cash": "0"})
+    before, _ = on_hand(widget)
+    sale = owner.call("erp_pos", "new_sale", {"session": shift["id"]})
+    owner.call("erp_pos", "add_sale_line", {"sale": sale["id"], "item": widget["id"], "qty": "1", "unit_price": "5.00"})
+    answers = all_at_once([lambda: owner.call("erp_pos", "pay_sale", {"id": sale["id"], "cash": "5.00"}) for _ in range(4)])
+    paid = [a for a in answers if not isinstance(a, Failed)]
+    after, _ = on_hand(widget)
+    check("a sale paid four times at once is paid once and takes its stock once", len(paid) == 1 and before - after == 1, (len(paid), before, after))
+    done = next(s for s in owner.call("erp_pos", "list_sales", {"session": shift["id"]}) if s["id"] == sale["id"])
+    check("the paid sale has a POS number", str(done.get("number", "")).startswith("POS-"), done)
+    answers = all_at_once([lambda: owner.call("erp_pos", "void_sale", {"id": sale["id"], "reason": "e2e"}) for _ in range(3)])
+    back, _ = on_hand(widget)
+    check("voided three times at once, the sale is voided once and its stock comes back once",
+          sum(1 for a in answers if not isinstance(a, Failed)) == 1 and back == before, (answers, before, back))
+    closed = owner.call("erp_pos", "close_session", {"id": shift["id"], "counted_cash": "0"})
+    check("the session closes", closed.get("state") == "closed", closed)
+else:
+    print("  skip  erp_pos is not installed")
 
 passed = sum(1 for _, ok in results if ok)
 print(f"\n{passed}/{len(results)} checks passed (run {RUN})")

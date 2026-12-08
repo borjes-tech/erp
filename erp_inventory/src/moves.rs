@@ -330,14 +330,19 @@ fn open_layers_with(
     lot: Option<&str>,
     pending: Option<&PostCtx>,
 ) -> Result<Vec<(Record, Layer)>> {
+    // Only layers that still hold stock: used-up layers stay as history but are never read again here, so an
+    // item that has been received thousands of times costs the same to post as a new one.
     let mut rows: Vec<Record> = db::find("stock_layer")
-        .filter("company", company)
-        .filter("item", item)
-        .filter("warehouse", warehouse)
+        .matching(
+            aether_sdk::db::Filter::eq("company", company)
+                .and(aether_sdk::db::Filter::eq("item", item))
+                .and(aether_sdk::db::Filter::eq("warehouse", warehouse))
+                .and(aether_sdk::db::Filter::gt("remaining_qty", 0)),
+        )
         .limit(2000)
         .all()?;
     if rows.len() >= 2000 {
-        return Err(Error::msg("too many stock layers for this item and warehouse; contact support"));
+        return Err(Error::msg("more than 2000 open stock layers for this item and warehouse; contact support"));
     }
     if let Some(lot) = lot {
         rows.retain(|r| text(r, "lot") == Some(lot));
@@ -384,13 +389,13 @@ fn open_layers_with(
 }
 
 fn next_layer_seq(company: &str, item: &str, warehouse: &str) -> Result<i64> {
-    let rows: Vec<Record> = db::find("stock_layer")
+    let last: Option<Record> = db::find("stock_layer")
         .filter("company", company)
         .filter("item", item)
         .filter("warehouse", warehouse)
-        .limit(2000)
-        .all()?;
-    Ok(rows.iter().map(|r| r.get("seq").and_then(Value::as_i64).unwrap_or(0)).max().unwrap_or(0) + 1)
+        .order_by("-seq")
+        .first()?;
+    Ok(last.and_then(|r| r.get("seq").and_then(Value::as_i64)).unwrap_or(0) + 1)
 }
 
 fn allocate_number(company_id: &str, posting_date: &str) -> Result<(String, i64, Option<String>)> {
@@ -902,7 +907,13 @@ fn do_post_move(input: Id) -> Result<Record> {
             last_err = Error::msg("stock changed while posting; try again");
             continue;
         }
-        return run_post(ctx, &input.id, number, seq, counter_id, &kind);
+        match run_post(ctx, &input.id, number, seq, counter_id, &kind) {
+            Err(e) if db::is_changed_since_read(&e) => {
+                last_err = Error::msg("stock changed while posting; try again");
+                continue;
+            }
+            other => return other,
+        }
     }
     Err(last_err)
 }
@@ -936,20 +947,50 @@ fn assert_stock_date_open(posting_date: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a layer must still hold for a write computed from it: the remaining quantity and value as read.
+pub(crate) fn layer_expect(qty: Decimal, value: Decimal) -> Value {
+    json!({ "remaining_qty": qty, "remaining_value": value })
+}
+
+/// The counter write that takes number `seq`: only while the counter still says `seq` is next, so two posts
+/// at once cannot both take it (the second is refused, reads again and retries).
+pub(crate) fn take_number(tx: aether_sdk::db::Transaction, counter_id: &str, seq: i64, through: i64) -> aether_sdk::db::Transaction {
+    tx.update_if("stock_counter", counter_id, &json!({ "next": through + 1 }), &json!({ "next": seq }))
+}
+
 fn apply_ctx_to_tx(mut tx: aether_sdk::db::Transaction, ctx: PostCtx, move_id: &str, number: String, seq: i64, counter_id: Option<String>) -> aether_sdk::db::Transaction {
     for (model, data) in ctx.creates {
         tx = tx.create(&model, &data);
     }
+    // One write per layer (the last computed state), guarded by what the layer held when it was read: a post
+    // that raced another is refused instead of overwriting it.
+    let mut merged: Vec<(String, Value)> = Vec::new();
     for (id, changes) in ctx.layer_updates {
-        tx = tx.update("stock_layer", &id, &changes);
+        match merged.iter_mut().find(|(lid, _)| *lid == id) {
+            Some((_, existing)) => {
+                if let (Some(into), Some(from)) = (existing.as_object_mut(), changes.as_object()) {
+                    for (k, v) in from {
+                        into.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            None => merged.push((id, changes)),
+        }
+    }
+    for (id, changes) in merged {
+        match ctx.layer_expectations.iter().find(|(eid, _, _)| *eid == id) {
+            Some((_, qty, value)) => tx = tx.update_if("stock_layer", &id, &changes, &layer_expect(*qty, *value)),
+            None => tx = tx.update("stock_layer", &id, &changes),
+        }
     }
     for (id, changes) in ctx.line_updates {
         tx = tx.update("stock_move_line", &id, &changes);
     }
     if let Some(cid) = counter_id {
-        tx = tx.update("stock_counter", &cid, &json!({ "next": seq + 1 }));
+        tx = take_number(tx, &cid, seq, seq);
     }
-    tx.update(
+    // Posted once: a second post of the same draft at the same moment is refused here.
+    tx.update_if(
         "stock_move",
         move_id,
         &json!({
@@ -958,6 +999,7 @@ fn apply_ctx_to_tx(mut tx: aether_sdk::db::Transaction, ctx: PostCtx, move_id: &
             "seq": seq,
             "total_value": ctx.total_value,
         }),
+        &json!({ "state": "draft" }),
     )
 }
 
@@ -1103,10 +1145,18 @@ fn do_post_manufacture_pair(input: ManufacturePair) -> Result<Value> {
         );
         if same_counter {
             if let Some(cid) = &c_counter {
-                tx = tx.update("stock_counter", cid, &json!({ "next": p_seq + 1 }));
+                tx = take_number(tx, cid, c_seq, p_seq);
             }
         }
-        tx.run().map_err(|e| e.or("could not post the manufacture pair"))?;
+        match tx.run().map_err(|e| e.or("could not post the manufacture pair")) {
+            Err(e) if db::is_changed_since_read(&e) => {
+                last_err = Error::msg("stock changed while posting; try again");
+                continue;
+            }
+            other => {
+                other?;
+            }
+        }
 
         let consume_posted = require("stock_move", &input.consume, "consume move")?;
         let produce_posted = require("stock_move", &input.produce, "produce move")?;
@@ -1212,13 +1262,14 @@ fn do_void_move(input: VoidInput) -> Result<Record> {
                     }
                     let value_in = value_of(layer, "value_in")?;
                     total_value = total_value.checked_add(value_in)?;
-                    tx = tx.update(
+                    tx = tx.update_if(
                         "stock_layer",
                         id_of(layer)?,
                         &json!({
                             "remaining_qty": Decimal::zero(QTY_SCALE),
                             "remaining_value": Decimal::zero(VALUE_SCALE),
                         }),
+                        &layer_expect(remaining, value_of(layer, "remaining_value")?),
                     );
                 }
             } else {
@@ -1237,7 +1288,7 @@ fn do_void_move(input: VoidInput) -> Result<Record> {
                         new_value.div(new_qty, VALUE_SCALE)?
                     };
                     total_value = total_value.checked_add(value)?;
-                    tx = tx.update(
+                    tx = tx.update_if(
                         "stock_layer",
                         id_of(&layer)?,
                         &json!({
@@ -1245,6 +1296,7 @@ fn do_void_move(input: VoidInput) -> Result<Record> {
                             "remaining_value": new_value,
                             "unit_cost": unit,
                         }),
+                        &layer_expect(qty_of(&layer, "remaining_qty")?, value_of(&layer, "remaining_value")?),
                     );
                     let neg_qty = Decimal::zero(QTY_SCALE).checked_sub(qty)?;
                     let neg_value = Decimal::zero(VALUE_SCALE).checked_sub(value)?;
@@ -1281,7 +1333,7 @@ fn do_void_move(input: VoidInput) -> Result<Record> {
                     new_value.div(new_qty, VALUE_SCALE)?
                 };
                 total_value = total_value.checked_add(value)?;
-                tx = tx.update(
+                tx = tx.update_if(
                     "stock_layer",
                     id_of(&layer)?,
                     &json!({
@@ -1289,6 +1341,7 @@ fn do_void_move(input: VoidInput) -> Result<Record> {
                         "remaining_value": new_value,
                         "unit_cost": unit,
                     }),
+                    &layer_expect(qty_of(&layer, "remaining_qty")?, value_of(&layer, "remaining_value")?),
                 );
                 let neg_qty = Decimal::zero(QTY_SCALE).checked_sub(qty)?;
                 let neg_value = Decimal::zero(VALUE_SCALE).checked_sub(value)?;
@@ -1322,7 +1375,7 @@ fn do_void_move(input: VoidInput) -> Result<Record> {
                     new_value.div(new_qty, VALUE_SCALE)?
                 };
                 total_value = total_value.checked_add(value)?;
-                tx = tx.update(
+                tx = tx.update_if(
                     "stock_layer",
                     id_of(&layer)?,
                     &json!({
@@ -1330,6 +1383,7 @@ fn do_void_move(input: VoidInput) -> Result<Record> {
                         "remaining_value": new_value,
                         "unit_cost": unit,
                     }),
+                    &layer_expect(qty_of(&layer, "remaining_qty")?, value_of(&layer, "remaining_value")?),
                 );
                 let neg_qty = Decimal::zero(QTY_SCALE).checked_sub(qty)?;
                 let neg_value = Decimal::zero(VALUE_SCALE).checked_sub(value)?;
@@ -1354,13 +1408,14 @@ fn do_void_move(input: VoidInput) -> Result<Record> {
                         id_of(layer)?
                     )));
                 }
-                tx = tx.update(
+                tx = tx.update_if(
                     "stock_layer",
                     id_of(layer)?,
                     &json!({
                         "remaining_qty": Decimal::zero(QTY_SCALE),
                         "remaining_value": Decimal::zero(VALUE_SCALE),
                     }),
+                    &layer_expect(remaining, value_of(layer, "remaining_value")?),
                 );
             }
         }
@@ -1381,11 +1436,15 @@ fn do_void_move(input: VoidInput) -> Result<Record> {
         "source_version": 1,
     });
     tx = tx.create("stock_move", &void_move);
-    tx = tx.update("stock_move", &input.id, &json!({ "state": "void" }));
+    // Voided once: two voids of the same move at the same moment cannot both reverse it.
+    tx = tx.update_if("stock_move", &input.id, &json!({ "state": "void" }), &json!({ "state": "posted" }));
     if let Some(cid) = counter_id {
-        tx = tx.update("stock_counter", &cid, &json!({ "next": seq + 1 }));
+        tx = take_number(tx, &cid, seq, seq);
     }
-    let done = tx.run().map_err(|e| e.or("could not void the move"))?;
+    let done = tx.run().map_err(|e| match e.or("could not void the move") {
+        e if db::is_changed_since_read(&e) => Error::msg("stock changed while voiding; try again"),
+        e => e,
+    })?;
     let voided: Record = done
         .iter()
         .rev()

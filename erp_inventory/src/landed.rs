@@ -171,10 +171,11 @@ fn do_post(input: Id) -> Result<Value> {
                 let remaining_qty = qty_of(layer, "remaining_qty")?;
                 let new_value = value_of(layer, "remaining_value")?.checked_add(capitalised)?;
                 let unit_cost = if remaining_qty.is_zero() { value_of(layer, "unit_cost")? } else { new_value.div(remaining_qty, VALUE_SCALE)? };
-                tx = tx.update(
+                tx = tx.update_if(
                     "stock_layer",
                     id_of(layer)?,
                     &json!({ "remaining_value": new_value, "unit_cost": unit_cost }),
+                    &crate::moves::layer_expect(remaining_qty, value_of(layer, "remaining_value")?),
                 );
             }
         }
@@ -191,8 +192,13 @@ fn do_post(input: Id) -> Result<Value> {
         tx = tx.create("stock_landed_alloc", &alloc);
     }
     let on = today()?;
-    tx = tx.update("stock_landed_cost", &input.id, &json!({ "state": "posted", "posted_on": on }));
-    tx.run().map_err(|e| e.or("could not post the landed cost"))?;
+    // Posted once, and only onto layers as they were read: a stock move at the same moment makes this fail
+    // cleanly instead of overwriting the layer.
+    tx = tx.update_if("stock_landed_cost", &input.id, &json!({ "state": "posted", "posted_on": on }), &json!({ "state": "draft" }));
+    tx.run().map_err(|e| match e.or("could not post the landed cost") {
+        e if db::is_changed_since_read(&e) => Error::msg("stock changed while posting the landed cost; try again"),
+        e => e,
+    })?;
 
     let g = |d: Decimal| d.round_to(2);
     events::emit(

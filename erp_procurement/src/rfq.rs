@@ -5,7 +5,7 @@ use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
 use crate::common::{
-    allocate_number, company_currency_code, id_of, price_of, qty_of, require, require_reader, require_supplier,
+    numbered, company_currency_code, id_of, price_of, qty_of, require, require_reader, require_supplier,
     require_user, text, today, Record, PRICE_SCALE, QTY_SCALE,
 };
 use crate::match_status::line_amount;
@@ -142,11 +142,10 @@ fn do_send_rfq(input: Id) -> Result<Record> {
     }
     let company_id = text(&rfq, "company").unwrap_or_default();
     let date = text(&rfq, "rfq_date").unwrap_or_default();
-    let (number, next, counter_id) = allocate_number(company_id, "RFQ", date)?;
-    db::transaction()
-        .update("purchase_counter", &counter_id, &json!({ "next": next + 1 }))
-        .update("rfq", &input.id, &json!({ "state": "sent", "number": number }))
-        .run()?;
+    numbered(company_id, "RFQ", date, |number| {
+        db::transaction().update_if("rfq", &input.id, &json!({ "state": "sent", "number": number }), &json!({ "state": "draft" }))
+    })
+    .map_err(|e| if db::is_changed_since_read(&e) { Error::msg("the RFQ was sent at the same moment") } else { e })?;
     require("rfq", &input.id, "RFQ")
 }
 

@@ -82,25 +82,65 @@ pub fn company_currency_code(company_id: &str) -> Result<String> {
         .ok_or_else(|| Error::msg("the currency has no code"))
 }
 
-pub fn allocate_number(company_id: &str, prefix: &str, date: &str) -> Result<(String, i64, String)> {
-    let year = parse_date(date)?.year();
-    let existing: Option<Record> = db::find("sales_counter")
-        .filter("company", company_id)
-        .filter("prefix", prefix)
-        .filter("year", year)
-        .first()?;
-    let (counter_id, next) = match existing {
-        Some(row) => (id_of(&row)?.to_string(), row.get("next").and_then(Value::as_i64).unwrap_or(1)),
-        None => {
-            let made: Record = db::create(
-                "sales_counter",
-                &json!({ "company": company_id, "prefix": prefix, "year": year, "next": 1 }),
-            )?;
-            (id_of(&made)?.to_string(), 1)
-        }
+/// The counter of a company, document prefix and year, made on first use (two first uses at once: the unique
+/// index keeps one, and the other reads it).
+fn counter_for(company_id: &str, prefix: &str, year: i32) -> Result<(String, i64)> {
+    let find = || -> Result<Option<Record>> {
+        db::find("sales_counter").filter("company", company_id).filter("prefix", prefix).filter("year", year).first()
     };
-    let number = format!("{prefix}-{year}-{next:05}");
-    Ok((number, next, counter_id))
+    let row = match find()? {
+        Some(row) => row,
+        None => match db::create::<Record>("sales_counter", &json!({ "company": company_id, "prefix": prefix, "year": year, "next": 1 })) {
+            Ok(made) => made,
+            Err(e) => find()?.ok_or(e)?,
+        },
+    };
+    Ok((id_of(&row)?.to_string(), row.get("next").and_then(Value::as_i64).unwrap_or(1)))
+}
+
+fn format_number(prefix: &str, year: i32, n: i64) -> String {
+    format!("{prefix}-{year}-{n:05}")
+}
+
+/// Retries when the counter was taken by someone else at the same moment.
+const NUMBER_ATTEMPTS: usize = 8;
+
+/// Take the next number of `prefix` for the company and year of `date`, at once and for good: two callers at
+/// the same moment never get the same number (the counter only moves on from the value it was read at).
+pub fn take_number(company_id: &str, prefix: &str, date: &str) -> Result<String> {
+    let year = parse_date(date)?.year();
+    for _ in 0..NUMBER_ATTEMPTS {
+        let (counter_id, next) = counter_for(company_id, prefix, year)?;
+        match db::transaction()
+            .update_if("sales_counter", &counter_id, &json!({ "next": next + 1 }), &json!({ "next": next }))
+            .run()
+        {
+            Ok(_) => return Ok(format_number(prefix, year, next)),
+            Err(e) if db::is_changed_since_read(&e) => continue,
+            Err(e) => return Err(e.or("could not take a document number")),
+        }
+    }
+    Err(Error::msg("too many documents were numbered at the same moment; try again"))
+}
+
+/// Number a document in the same transaction as `writes(number)`, so the number is taken only if the writes
+/// succeed (no gap) and never twice. `writes` should guard the document's state (`update_if`) so that two
+/// callers numbering the same document at once cannot both do it.
+pub fn numbered(company_id: &str, prefix: &str, date: &str, writes: impl Fn(&str) -> db::Transaction) -> Result<String> {
+    let year = parse_date(date)?.year();
+    for _ in 0..NUMBER_ATTEMPTS {
+        let (counter_id, next) = counter_for(company_id, prefix, year)?;
+        let number = format_number(prefix, year, next);
+        match writes(&number)
+            .update_if("sales_counter", &counter_id, &json!({ "next": next + 1 }), &json!({ "next": next }))
+            .run()
+        {
+            Ok(_) => return Ok(number),
+            Err(e) if db::is_changed_since_read(&e) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Error::msg("too many documents were numbered at the same moment; try again"))
 }
 
 #[allow(dead_code)]
@@ -164,4 +204,17 @@ pub fn resolve_sell_price(doc: &Record, date_field: &str, item_id: &str, qty: De
         return Err(Error::msg("no sell price found for this item; enter a unit price"));
     }
     Ok((price_of(&found, "unit_price")?, dec(&found, "discount_pct", 4)?))
+}
+
+/// Set a quantity of an order line that was worked out from `old`, only while the line still holds `old`: two
+/// people invoicing, billing or receiving against the same line at once cannot overwrite each other.
+pub fn set_line_qty(model: &str, id: &str, field: &str, old: Decimal, new: Decimal) -> Result<()> {
+    db::transaction()
+        .update_if(model, id, &json!({ field: new }), &json!({ field: old }))
+        .run()
+        .map(|_| ())
+        .map_err(|e| match e.or("could not update the order line") {
+            e if db::is_changed_since_read(&e) => Error::msg("the order line changed at the same moment; try again"),
+            e => e,
+        })
 }

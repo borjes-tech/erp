@@ -80,3 +80,28 @@ pub fn valuation_for(item: &str, company: &str, as_of: &str) -> Result<(String, 
     };
     Ok((method, cost))
 }
+
+/// Every record of `model` matching `filter`, read in pages so no table size cuts the answer short.
+pub fn all_pages(model: &str, filter: aether_sdk::db::Filter) -> Result<Vec<Record>> {
+    const PAGE: u32 = 2000;
+    let mut all = Vec::new();
+    loop {
+        let page: Vec<Record> =
+            db::find(model).matching(filter.clone()).order_by("id").offset(all.len() as u32).limit(PAGE).all()?;
+        let full = page.len() as u32 == PAGE;
+        all.extend(page);
+        if !full {
+            return Ok(all);
+        }
+    }
+}
+
+/// The lines of the given parents (`field` is the parent link), read a hundred parents at a time.
+pub fn lines_of(model: &str, field: &str, parents: &[String]) -> Result<Vec<Record>> {
+    let mut all = Vec::new();
+    for chunk in parents.chunks(100) {
+        let any = aether_sdk::db::Filter::any(chunk.iter().map(|id| aether_sdk::db::Filter::eq(field, id.as_str())));
+        all.extend(all_pages(model, any)?);
+    }
+    Ok(all)
+}

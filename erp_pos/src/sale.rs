@@ -278,17 +278,28 @@ fn do_pay(input: Pay) -> Result<Value> {
     }
 
     let session_id = id_of(&session)?.to_string();
-    let mut tx = db::transaction().update(
+    // Only while the sale is still a draft: paid twice at once, the second is refused and its stock taken back.
+    let mut tx = db::transaction().update_if(
         "pos_sale",
         &sale_id,
         &json!({ "state": "paid", "paid": paid, "change": change, "stock_move": move_id }),
+        &json!({ "state": "draft" }),
     );
     for (method, amount) in &payments {
         tx = tx.create("pos_payment", &json!({ "sale": sale_id, "session": session_id, "method": method, "amount": amount }));
     }
     if let Err(e) = tx.run() {
         if let Some(id) = &move_id {
-            let _ = plugins::call::<Record>("erp_inventory", "void_move", &json!({ "id": id, "reason": "POS sale could not be recorded" }));
+            // Other stock posts at the same moment can make the void ask to be tried again: it must not be lost.
+            for _ in 0..8 {
+                let undo = plugins::call::<Record>("erp_inventory", "void_move", &json!({ "id": id, "reason": "POS sale could not be recorded" }));
+                if !matches!(&undo, Err(err) if err.to_string().contains("try again")) {
+                    break;
+                }
+            }
+        }
+        if db::is_changed_since_read(&e) {
+            return Err(Error::msg("this sale was paid at the same moment; it is paid once"));
         }
         return Err(e.or("could not record the sale; the stock issue was taken back where the ledger allows it"));
     }
@@ -327,8 +338,11 @@ fn do_void(input: Void) -> Result<Record> {
     if let Some(move_id) = text(&sale, "stock_move").filter(|m| !m.is_empty()) {
         let _: Record = plugins::call("erp_inventory", "void_move", &json!({ "id": move_id, "reason": input.reason.trim() }))?;
     }
-    let voided = db::update("pos_sale", &input.id, &json!({ "state": "void", "void_reason": input.reason.trim() }))?
-        .ok_or_else(|| Error::msg("the sale is gone"))?;
+    db::transaction()
+        .update_if("pos_sale", &input.id, &json!({ "state": "void", "void_reason": input.reason.trim() }), &json!({ "state": "paid" }))
+        .run()
+        .map_err(|e| if db::is_changed_since_read(&e) { Error::msg("this sale was voided at the same moment") } else { e })?;
+    let voided = require("pos_sale", &input.id, "sale")?;
     events::emit(
         "pos_sale_voided",
         &json!({

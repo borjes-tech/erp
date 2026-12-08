@@ -11,11 +11,12 @@
 use std::collections::BTreeMap;
 
 use aether_sdk::dates::{Duration, NaiveDate};
+use aether_sdk::db::Filter;
 use aether_sdk::prelude::*;
 
 use crate::board::{category_of, item_name, load, name_in, Data};
 use crate::board_kit::*;
-use crate::common::{require_reader, text, today, value_of, Record};
+use crate::common::{all_pages, lines_of, require_reader, text, today, value_of};
 
 #[derive(Deserialize, Default)]
 struct BoardInput {
@@ -40,6 +41,7 @@ struct DrillInput {
 
 const WINDOW_DAYS: i64 = 365;
 const SLOW_DAYS: i64 = 90;
+const LOOKBACK_DAYS: i64 = 730;
 const ROWS: usize = 10;
 const CLASSES: &[(&str, &str)] = &[("A", "A: top 80% of usage"), ("B", "B: next 15%"), ("C", "C: the rest"), ("N", "No movement in a year")];
 
@@ -78,7 +80,14 @@ fn analyse(filters: Option<&Value>) -> Result<Analysis> {
     }
 
     // Issues: posted moves of this company, then their lines.
-    let moves: Vec<Record> = db::find::<Record>("stock_move").filter("state", "posted").limit(50_000).all()?;
+    // Two years back covers the usage window and the "no movement" mark; older issues do not change either.
+    let lookback = (today_d - Duration::days(LOOKBACK_DAYS)).format("%Y-%m-%d").to_string();
+    let moves = all_pages(
+        "stock_move",
+        Filter::eq("state", "posted")
+            .and(Filter::any([Filter::eq("kind", "issue"), Filter::eq("kind", "manufacture_consume")]))
+            .and(Filter::gte("posting_date", lookback.as_str())),
+    )?;
     let mut issue_moves: BTreeMap<String, Option<NaiveDate>> = BTreeMap::new();
     for m in moves.iter().filter(|m| text(m, "company") == Some(d.company.as_str())) {
         if matches!(text(m, "kind"), Some("issue" | "manufacture_consume")) {
@@ -88,7 +97,8 @@ fn analyse(filters: Option<&Value>) -> Result<Analysis> {
         }
     }
     let window_start = today_d - Duration::days(WINDOW_DAYS);
-    let lines: Vec<Record> = db::find("stock_move_line").limit(100_000).all()?;
+    let move_ids: Vec<String> = moves.iter().filter_map(|m| text(m, "id").map(str::to_string)).collect();
+    let lines = lines_of("stock_move_line", "move", &move_ids)?;
     for l in &lines {
         let Some(date) = text(l, "move").and_then(|m| issue_moves.get(key(m))) else { continue };
         let Some(item) = text(l, "item") else { continue };
@@ -104,14 +114,15 @@ fn analyse(filters: Option<&Value>) -> Result<Analysis> {
     }
 
     // Last posted count per item.
-    let counts: Vec<Record> = db::find::<Record>("stock_count").filter("state", "posted").limit(5000).all()?;
+    let counts = all_pages("stock_count", Filter::eq("state", "posted").and(Filter::gte("count_date", lookback.as_str())))?;
     let count_dates: BTreeMap<String, Option<NaiveDate>> = counts
         .iter()
         .filter(|c| text(c, "company") == Some(d.company.as_str()))
         .filter_map(|c| Some((key(text(c, "id")?).to_string(), date_of(text(c, "count_date")))))
         .collect();
     if !count_dates.is_empty() {
-        let count_lines: Vec<Record> = db::find("stock_count_line").limit(100_000).all()?;
+        let count_ids: Vec<String> = counts.iter().filter_map(|c| text(c, "id").map(str::to_string)).collect();
+        let count_lines = lines_of("stock_count_line", "count", &count_ids)?;
         for l in &count_lines {
             let (Some(count), Some(item)) = (text(l, "count"), text(l, "item")) else { continue };
             let Some(Some(date)) = count_dates.get(key(count)) else { continue };
