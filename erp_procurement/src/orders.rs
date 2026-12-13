@@ -175,6 +175,9 @@ fn do_get_policy(input: SetPolicy) -> Result<Value> {
 }
 
 pub(crate) fn po_lines(po_id: &str) -> Result<Vec<Record>> {
+    // A page sends the key alone; a filter needs `table:key`.
+    let parent = require("po", po_id, "purchase order")?;
+    let po_id = id_of(&parent)?;
     let mut rows: Vec<Record> = db::find("po_line").filter("po", po_id).limit(500).all()?;
     rows.sort_by_key(|r| r.get("line_no").and_then(Value::as_i64).unwrap_or(0));
     Ok(rows)
@@ -363,9 +366,10 @@ fn do_add_po_line(input: AddPoLine) -> Result<Record> {
     Ok(line)
 }
 
-fn do_confirm_po(input: Id) -> Result<Record> {
+fn do_confirm_po(mut input: Id) -> Result<Record> {
     require_user()?;
     let po = require("po", &input.id, "purchase order")?;
+    input.id = id_of(&po)?.to_string();
     if text(&po, "state") != Some("draft") {
         return Err(Error::msg("only a draft order can be confirmed"));
     }
@@ -395,18 +399,20 @@ fn release_po(po: &Record, id: &str) -> Result<Record> {
     require("po", id, "purchase order")
 }
 
-fn do_approve_po(input: Id) -> Result<Record> {
+fn do_approve_po(mut input: Id) -> Result<Record> {
     crate::common::require_admin()?;
     let po = require("po", &input.id, "purchase order")?;
+    input.id = id_of(&po)?.to_string();
     if text(&po, "state") != Some("to_approve") {
         return Err(Error::msg("only an order waiting for approval can be approved"));
     }
     release_po(&po, &input.id)
 }
 
-fn do_reject_po(input: Id) -> Result<Record> {
+fn do_reject_po(mut input: Id) -> Result<Record> {
     crate::common::require_admin()?;
     let po = require("po", &input.id, "purchase order")?;
+    input.id = id_of(&po)?.to_string();
     if text(&po, "state") != Some("to_approve") {
         return Err(Error::msg("only an order waiting for approval can be rejected"));
     }
@@ -437,9 +443,10 @@ fn require_accepted_inspection(source_kind: &str, source_id: &str) -> Result<()>
     }
 }
 
-fn do_receive_po(input: ReceivePo) -> Result<Value> {
+fn do_receive_po(mut input: ReceivePo) -> Result<Value> {
     require_user()?;
     let po = require("po", &input.po, "purchase order")?;
+    input.po = id_of(&po)?.to_string();
     if !matches!(text(&po, "state"), Some("confirmed" | "partially_received")) {
         return Err(Error::msg("receive against a confirmed or partially received order"));
     }
@@ -626,9 +633,10 @@ fn recompute_bill_release(bill_id: &str) -> Result<Record> {
         .ok_or_else(|| Error::msg("the bill is gone"))
 }
 
-fn do_create_bill(input: CreateBill) -> Result<Record> {
+fn do_create_bill(mut input: CreateBill) -> Result<Record> {
     require_user()?;
     let po = require("po", &input.po, "purchase order")?;
+    input.po = id_of(&po)?.to_string();
     if matches!(text(&po, "state"), Some("draft" | "cancelled")) {
         return Err(Error::msg("bill a confirmed order"));
     }
@@ -742,9 +750,10 @@ fn do_create_bill(input: CreateBill) -> Result<Record> {
     recompute_bill_release(&bill_id)
 }
 
-fn do_approve_bill(input: Id) -> Result<Record> {
+fn do_approve_bill(mut input: Id) -> Result<Record> {
     require_user()?;
     let bill = require("purchase_bill", &input.id, "bill")?;
+    input.id = id_of(&bill)?.to_string();
     if text(&bill, "state") != Some("draft") {
         return Err(Error::msg("only a draft bill can be approved"));
     }
@@ -813,16 +822,18 @@ fn approve_debit_note(id: &str) -> Result<Record> {
     Ok(approved)
 }
 
-fn do_get_po(input: Id) -> Result<Value> {
+fn do_get_po(mut input: Id) -> Result<Value> {
     require_reader()?;
     let po = require("po", &input.id, "purchase order")?;
+    input.id = id_of(&po)?.to_string();
     let lines = po_lines(&input.id)?;
     Ok(json!({ "po": po, "lines": lines }))
 }
 
-fn do_cancel_po(input: Id) -> Result<Record> {
+fn do_cancel_po(mut input: Id) -> Result<Record> {
     require_user()?;
     let po = require("po", &input.id, "purchase order")?;
+    input.id = id_of(&po)?.to_string();
     if text(&po, "state") == Some("received") {
         return Err(Error::msg("a fully received order is closed, not cancelled"));
     }
@@ -860,9 +871,10 @@ fn require_draft(po: &Record, what: &str) -> Result<()> {
     Ok(())
 }
 
-fn do_update_po(input: UpdatePo) -> Result<Record> {
+fn do_update_po(mut input: UpdatePo) -> Result<Record> {
     require_user()?;
     let po = require("po", &input.id, "purchase order")?;
+    input.id = id_of(&po)?.to_string();
     require_draft(&po, "the header")?;
     let mut data = json!({});
     if let Some(d) = input.order_date.filter(|d| !d.is_empty()) {
@@ -985,9 +997,10 @@ fn fold_line(model: &str, old: &Record, new: &Record, keep: &[&str]) -> Result<R
     Ok(updated)
 }
 
-fn do_remove_po_line(input: Id) -> Result<Record> {
+fn do_remove_po_line(mut input: Id) -> Result<Record> {
     require_user()?;
     let line = require("po_line", &input.id, "order line")?;
+    input.id = id_of(&line)?.to_string();
     let po_id = text(&line, "po").ok_or_else(|| Error::msg("the line has no order"))?.to_string();
     let po = require("po", &po_id, "purchase order")?;
     require_draft(&po, "lines")?;
@@ -997,9 +1010,10 @@ fn do_remove_po_line(input: Id) -> Result<Record> {
 }
 
 /// Receive whatever is still open on every line, into the line's warehouse or the order's.
-fn do_receive_all_po(input: Id) -> Result<Value> {
+fn do_receive_all_po(mut input: Id) -> Result<Value> {
     require_user()?;
     let po = require("po", &input.id, "purchase order")?;
+    input.id = id_of(&po)?.to_string();
     let mut todo = Vec::new();
     for line in &po_lines(&input.id)? {
         let left = qty_of(line, "qty")?.checked_sub(qty_of(line, "qty_received")?)?;
@@ -1018,9 +1032,9 @@ fn do_receive_all_po(input: Id) -> Result<Value> {
 }
 
 /// Bill everything that may be billed and is not yet: what was received, up to what was ordered.
-fn do_bill_all_po(input: Id) -> Result<Record> {
+fn do_bill_all_po(mut input: Id) -> Result<Record> {
     require_user()?;
-    let _ = require("po", &input.id, "purchase order")?;
+    input.id = id_of(&require("po", &input.id, "purchase order")?)?.to_string();
     let mut todo = Vec::new();
     for line in &po_lines(&input.id)? {
         // The same cap `create_bill` applies: what was received, up to what was ordered.
@@ -1123,9 +1137,10 @@ struct UpdateBillLine {
 }
 
 /// Change the quantity or price of a draft bill line, keeping the match record and the order's billed quantity in step.
-fn do_update_bill_line(input: UpdateBillLine) -> Result<Record> {
+fn do_update_bill_line(mut input: UpdateBillLine) -> Result<Record> {
     require_user()?;
     let line = require("purchase_bill_line", &input.id, "bill line")?;
+    input.id = id_of(&line)?.to_string();
     let bill_id = text(&line, "bill").ok_or_else(|| Error::msg("the line has no bill"))?.to_string();
     editable_bill(&bill_id)?;
     let qty = input.qty.with_scale(QTY_SCALE)?;

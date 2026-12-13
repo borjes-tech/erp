@@ -197,9 +197,9 @@ fn do_create_tax(input: TaxInput) -> Result<Record> {
     db::create("tax", &data).map_err(|e| e.or("could not create the tax (the code may be taken)"))
 }
 
-fn do_set_tax(input: SetTax) -> Result<Record> {
+fn do_set_tax(mut input: SetTax) -> Result<Record> {
     require_admin()?;
-    let _ = require("tax", &input.id, "tax")?;
+    input.id = id_of(&require("tax", &input.id, "tax")?)?.to_string();
     let mut changes = json!({});
     if let Some(name) = input.name {
         changes["name"] = json!(name.trim());

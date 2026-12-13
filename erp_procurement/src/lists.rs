@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
-use crate::common::{money_of, require, require_reader, text, Record, MONEY_SCALE};
+use crate::common::{ money_of, require, require_reader, text, Record, MONEY_SCALE, id_of };
 
 #[derive(Deserialize, Default)]
 struct Filter {
@@ -93,17 +93,17 @@ struct ParentId {
     id: String,
 }
 
-fn lines(model: &str, parent_field: &str, id: &str) -> Result<Vec<Record>> {
+fn lines(model: &str, parent: &str, parent_field: &str, id: &str) -> Result<Vec<Record>> {
     require_reader()?;
-    let mut rows: Vec<Record> = db::find::<Record>(model).filter(parent_field, id).limit(500).all()?;
+    let mut rows: Vec<Record> = db::find::<Record>(model).filter(parent_field, id_of(&require(parent, id, "document")?)?).limit(500).all()?;
     rows.sort_by_key(|r| r.get("line_no").and_then(Value::as_i64).unwrap_or(0));
     Ok(rows)
 }
 
 handler! {
-    fn list_po_lines(input: ParentId) -> Vec<Record> { lines("po_line", "po", &input.id) }
-    fn list_rfq_lines(input: ParentId) -> Vec<Record> { lines("rfq_line", "rfq", &input.id) }
-    fn list_bill_lines(input: ParentId) -> Vec<Record> { lines("purchase_bill_line", "bill", &input.id) }
+    fn list_po_lines(input: ParentId) -> Vec<Record> { lines("po_line", "po", "po", &input.id) }
+    fn list_rfq_lines(input: ParentId) -> Vec<Record> { lines("rfq_line", "rfq", "rfq", &input.id) }
+    fn list_bill_lines(input: ParentId) -> Vec<Record> { lines("purchase_bill_line", "purchase_bill", "bill", &input.id) }
     fn list_pos(f: Filter) -> Vec<Record> { list("po", &f, &["number", "notes"], "order_date") }
     fn list_rfqs(f: Filter) -> Vec<Record> { list("rfq", &f, &["number", "request_group"], "rfq_date") }
     fn list_bills(f: Filter) -> Vec<Record> { list("purchase_bill", &f, &["number"], "bill_date") }

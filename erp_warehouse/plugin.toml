@@ -2,7 +2,7 @@
 name = "erp_warehouse"
 icon_path = "assets/logo.svg"
 label = "Warehouse"
-version = "0.1.0"
+version = "0.1.1"
 description = "Bins, putaway rules, pick lists and shipments within a warehouse."
 long_description = """
 Bins (a tree below each warehouse), putaway rules that say where received goods go, an append-only

@@ -6,7 +6,7 @@ use aether_sdk::dates::{parse_date, Duration};
 use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
-use crate::common::{qty_of, require, require_reader, text, today, value_of, Record};
+use crate::common::{ qty_of, require, require_reader, text, today, value_of, Record, id_of };
 use crate::rules::{QTY_SCALE, VALUE_SCALE};
 
 #[derive(Deserialize, Default)]
@@ -265,12 +265,12 @@ struct ParentId {
 
 fn do_count_lines(input: ParentId) -> Result<Vec<Record>> {
     require_reader()?;
-    db::find::<Record>("stock_count_line").filter("count", input.id.as_str()).limit(2000).all()
+    db::find::<Record>("stock_count_line").filter("count", id_of(&require("stock_count", &input.id, "count")?)?).limit(2000).all()
 }
 
 fn do_landed_charges(input: ParentId) -> Result<Vec<Record>> {
     require_reader()?;
-    db::find::<Record>("stock_landed_charge").filter("landed", input.id.as_str()).limit(500).all()
+    db::find::<Record>("stock_landed_charge").filter("landed", id_of(&require("stock_landed_cost", &input.id, "landed cost")?)?).limit(500).all()
 }
 
 fn do_list_landed(f: Filter) -> Result<Vec<Record>> {

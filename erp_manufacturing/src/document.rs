@@ -4,7 +4,7 @@ use aether_sdk::dates::parse_date;
 use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
-use crate::common::{require, require_reader, require_user, text, Record, QTY_SCALE};
+use crate::common::{ require, require_reader, require_user, text, Record, QTY_SCALE, id_of };
 
 #[derive(Deserialize)]
 struct Id {
@@ -28,9 +28,10 @@ fn do_get_mo_doc(input: Id) -> Result<Record> {
 }
 
 /// Only a draft order is edited: confirming freezes the materials and operations at the quantity then.
-fn do_update_mo(input: UpdateMo) -> Result<Record> {
+fn do_update_mo(mut input: UpdateMo) -> Result<Record> {
     require_user()?;
     let mo = require("mo", &input.id, "manufacturing order")?;
+    input.id = id_of(&mo)?.to_string();
     if text(&mo, "state") != Some("draft") {
         return Err(Error::msg(format!(
             "an order can only be changed while it is a draft (state: {})",
@@ -65,9 +66,10 @@ fn item_name(item: &str) -> String {
 }
 
 /// What the order needs (or makes as a byproduct) at its quantity, with stock cover while it is still open.
-fn do_list_mo_materials(input: Id) -> Result<Vec<Value>> {
+fn do_list_mo_materials(mut input: Id) -> Result<Vec<Value>> {
     require_reader()?;
     let mo = require("mo", &input.id, "manufacturing order")?;
+    input.id = id_of(&mo)?.to_string();
     let state = text(&mo, "state").unwrap_or("draft").to_string();
     let open = matches!(state.as_str(), "draft" | "confirmed" | "reserved");
     let company = text(&mo, "company").unwrap_or_default().to_string();
@@ -103,7 +105,7 @@ fn do_list_mo_materials(input: Id) -> Result<Vec<Value>> {
 
 fn do_list_child_mos(input: Id) -> Result<Vec<Record>> {
     require_reader()?;
-    db::find("mo").filter("parent_mo", input.id.as_str()).limit(200).all()
+    db::find("mo").filter("parent_mo", id_of(&require("mo", &input.id, "manufacturing order")?)?).limit(200).all()
 }
 
 /// Operations that are running, for the log-time picker.

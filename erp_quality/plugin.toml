@@ -2,7 +2,7 @@
 name = "erp_quality"
 icon_path = "assets/logo.svg"
 label = "Quality"
-version = "0.1.0"
+version = "0.1.1"
 description = "Inspection templates and inspections that accept or reject received, delivered or produced goods."
 long_description = """
 A template lists the parameters to check (a measured value inside a range, or pass / fail). An inspection

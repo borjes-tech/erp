@@ -863,9 +863,10 @@ fn build_post_ctx(kind: &str, company_id: &str, posting_date: &str, lines: &[Rec
     Ok(ctx)
 }
 
-fn do_post_move(input: Id) -> Result<Record> {
+fn do_post_move(mut input: Id) -> Result<Record> {
     require_user()?;
     let move_row = require("stock_move", &input.id, "move")?;
+    input.id = id_of(&move_row)?.to_string();
     if text(&move_row, "state") == Some("posted") {
         return Ok(move_row);
     }
@@ -1028,9 +1029,10 @@ fn emit_posted(ctx: &PostCtx, move_id: &str, kind: &str, posted: &Record) -> Res
     events::emit("stock_posted", &payload)
 }
 
-fn do_outbound_value(input: Id) -> Result<Value> {
+fn do_outbound_value(mut input: Id) -> Result<Value> {
     require_user()?;
     let move_row = require("stock_move", &input.id, "move")?;
+    input.id = id_of(&move_row)?.to_string();
     assert_draft(&move_row)?;
     let kind = text(&move_row, "kind").unwrap_or_default();
     if !matches!(kind, "issue" | "manufacture_consume" | "transfer" | "adjust") {
@@ -1211,12 +1213,13 @@ fn layers_for_receipt_lines(line_ids: &[String]) -> Result<Vec<Record>> {
     Ok(all)
 }
 
-fn do_void_move(input: VoidInput) -> Result<Record> {
+fn do_void_move(mut input: VoidInput) -> Result<Record> {
     require_admin()?;
     if input.reason.trim().is_empty() {
         return Err(Error::msg("say why the move is voided"));
     }
     let original = require("stock_move", &input.id, "move")?;
+    input.id = id_of(&original)?.to_string();
     if text(&original, "state") != Some("posted") {
         return Err(Error::msg("only a posted move can be voided"));
     }
@@ -1511,9 +1514,10 @@ fn do_on_hand(input: OnHandQuery) -> Result<Value> {
     }))
 }
 
-fn do_get_move(input: Id) -> Result<Value> {
+fn do_get_move(mut input: Id) -> Result<Value> {
     require_reader()?;
     let move_row = require("stock_move", &input.id, "move")?;
+    input.id = id_of(&move_row)?.to_string();
     let lines = lines_of(&input.id)?;
     Ok(json!({ "move": move_row, "lines": lines }))
 }

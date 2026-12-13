@@ -100,8 +100,8 @@ pub fn all_pages(model: &str, filter: aether_sdk::db::Filter) -> Result<Vec<Reco
 pub fn lines_of(model: &str, field: &str, parents: &[String]) -> Result<Vec<Record>> {
     let mut all = Vec::new();
     for chunk in parents.chunks(100) {
-        let any = aether_sdk::db::Filter::any(chunk.iter().map(|id| aether_sdk::db::Filter::eq(field, id.as_str())));
-        all.extend(all_pages(model, any)?);
+        // one `in`, not an `or` of each: a query may hold only 64 comparisons.
+        all.extend(all_pages(model, aether_sdk::db::Filter::one_of(field, chunk.iter().map(String::as_str)))?);
     }
     Ok(all)
 }

@@ -71,9 +71,10 @@ fn total_of(charges: &[Record]) -> Result<Decimal> {
         .try_fold(Decimal::zero(2), |acc, c| acc.checked_add(crate::common::dec(c, "amount", 2)?))
 }
 
-fn do_add_charge(input: AddCharge) -> Result<Record> {
+fn do_add_charge(mut input: AddCharge) -> Result<Record> {
     require_user()?;
     let landed = require("stock_landed_cost", &input.landed, "landed cost")?;
+    input.landed = id_of(&landed)?.to_string();
     if text(&landed, "state") != Some("draft") {
         return Err(Error::msg("charges can only be added while the landed cost is a draft"));
     }
@@ -111,9 +112,10 @@ fn layer_for(line: &Record, company: &str) -> Result<Option<Record>> {
     }))
 }
 
-fn do_post(input: Id) -> Result<Value> {
+fn do_post(mut input: Id) -> Result<Value> {
     require_user()?;
     let landed = require("stock_landed_cost", &input.id, "landed cost")?;
+    input.id = id_of(&landed)?.to_string();
     if text(&landed, "state") != Some("draft") {
         return Err(Error::msg("only a draft landed cost can be posted"));
     }
@@ -227,11 +229,12 @@ fn do_post(input: Id) -> Result<Value> {
     }))
 }
 
-fn do_get(input: Id) -> Result<Value> {
+fn do_get(mut input: Id) -> Result<Value> {
     crate::common::require_reader()?;
     let landed = require("stock_landed_cost", &input.id, "landed cost")?;
+    input.id = id_of(&landed)?.to_string();
     let charges = charges_of(&input.id)?;
-    let allocations: Vec<Record> = db::find("stock_landed_alloc").filter("landed", input.id.as_str()).limit(500).all()?;
+    let allocations: Vec<Record> = db::find("stock_landed_alloc").filter("landed", id_of(&require("stock_landed_cost", &input.id, "landed cost")?)?).limit(500).all()?;
     Ok(json!({ "landed_cost": landed, "charges": charges, "allocations": allocations }))
 }
 

@@ -125,9 +125,9 @@ fn do_create_category(input: CategoryInput) -> Result<Record> {
     db::create("item_category", &data).map_err(|e| e.or("could not create the category (the code may be taken)"))
 }
 
-fn do_set_category(input: SetCategory) -> Result<Record> {
+fn do_set_category(mut input: SetCategory) -> Result<Record> {
     require_admin()?;
-    let _ = require("item_category", &input.id, "category")?;
+    input.id = id_of(&require("item_category", &input.id, "category")?)?.to_string();
     let mut changes = json!({});
     if let Some(name) = input.name {
         changes["name"] = json!(name.trim());
@@ -183,9 +183,9 @@ fn do_create_item(input: ItemInput) -> Result<Record> {
     db::create("item", &data).map_err(|e| e.or("could not create the item (the code may be taken)"))
 }
 
-fn do_set_item(input: SetItem) -> Result<Record> {
+fn do_set_item(mut input: SetItem) -> Result<Record> {
     require_admin()?;
-    let _ = require("item", &input.id, "item")?;
+    input.id = id_of(&require("item", &input.id, "item")?)?.to_string();
     let mut changes = json!({});
     if let Some(name) = input.name {
         changes["name"] = json!(name.trim());

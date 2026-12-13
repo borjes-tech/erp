@@ -184,9 +184,10 @@ fn do_add_line(input: AddLine) -> Result<Record> {
     Ok(line)
 }
 
-fn do_remove_line(input: Id) -> Result<Record> {
+fn do_remove_line(mut input: Id) -> Result<Record> {
     require_cashier()?;
     let line = require("pos_sale_line", &input.id, "line")?;
+    input.id = id_of(&line)?.to_string();
     let sale_id = text(&line, "sale").unwrap_or_default().to_string();
     open_cart(&sale_id)?;
     let gone: Record = db::delete("pos_sale_line", &input.id)?.ok_or_else(|| Error::msg("the line is gone"))?;
@@ -196,7 +197,7 @@ fn do_remove_line(input: Id) -> Result<Record> {
 
 fn do_sale_lines(input: Id) -> Result<Vec<Record>> {
     require_reader()?;
-    db::find::<Record>("pos_sale_line").filter("sale", input.id.as_str()).order_by("line_no").limit(500).all()
+    db::find::<Record>("pos_sale_line").filter("sale", id_of(&require("pos_sale", &input.id, "sale")?)?).order_by("line_no").limit(500).all()
 }
 
 /// Take payment and issue the stock in one step. A sale that stock cannot supply is not recorded as paid.
@@ -325,12 +326,13 @@ fn do_pay(input: Pay) -> Result<Value> {
 }
 
 /// A manager takes a paid sale back while its session is still open: the stock goes back, the sale stops counting.
-fn do_void(input: Void) -> Result<Record> {
+fn do_void(mut input: Void) -> Result<Record> {
     require_manager()?;
     if input.reason.trim().is_empty() {
         return Err(Error::msg("say why the sale is voided"));
     }
     let sale = require("pos_sale", &input.id, "sale")?;
+    input.id = id_of(&sale)?.to_string();
     if text(&sale, "state") != Some("paid") {
         return Err(Error::msg("only a paid sale can be voided"));
     }

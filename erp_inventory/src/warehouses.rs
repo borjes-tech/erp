@@ -30,7 +30,9 @@ struct SetWarehouse {
 
 #[derive(Deserialize)]
 struct ListWarehouses {
-    company: String,
+    /// Form dropdowns send none; records are already the working company's.
+    #[serde(default)]
+    company: Option<String>,
     #[serde(default)]
     active_only: Option<bool>,
 }
@@ -59,9 +61,9 @@ fn do_create_warehouse(input: WarehouseInput) -> Result<Record> {
     db::create("stock_warehouse", &data).map_err(|e| e.or("could not create the warehouse (the code may be taken)"))
 }
 
-fn do_set_warehouse(input: SetWarehouse) -> Result<Record> {
+fn do_set_warehouse(mut input: SetWarehouse) -> Result<Record> {
     require_admin()?;
-    let _ = require("stock_warehouse", &input.id, "warehouse")?;
+    input.id = id_of(&require("stock_warehouse", &input.id, "warehouse")?)?.to_string();
     let mut changes = json!({});
     if let Some(name) = input.name {
         changes["name"] = json!(name.trim());
@@ -91,11 +93,11 @@ fn do_set_warehouse(input: SetWarehouse) -> Result<Record> {
 
 fn do_list_warehouses(input: ListWarehouses) -> Result<Vec<Record>> {
     require_reader()?;
-    let company = require("company.company", &input.company, "company")?;
-    let mut rows: Vec<Record> = db::find("stock_warehouse")
-        .filter("company", id_of(&company)?)
-        .limit(500)
-        .all()?;
+    let mut query = db::find("stock_warehouse");
+    if let Some(company) = &input.company {
+        query = query.filter("company", id_of(&require("company.company", company, "company")?)?);
+    }
+    let mut rows: Vec<Record> = query.limit(500).all()?;
     if input.active_only.unwrap_or(true) {
         rows.retain(|r| r.get("active") != Some(&json!(false)));
     }

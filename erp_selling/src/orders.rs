@@ -101,6 +101,9 @@ struct CreateInvoice {
 }
 
 fn so_lines(so_id: &str) -> Result<Vec<Record>> {
+    // A page sends the key alone; a filter needs `table:key`.
+    let parent = require("so", so_id, "sales order")?;
+    let so_id = id_of(&parent)?;
     let mut rows: Vec<Record> = db::find("so_line").filter("so", so_id).limit(500).all()?;
     rows.sort_by_key(|r| r.get("line_no").and_then(Value::as_i64).unwrap_or(0));
     Ok(rows)
@@ -559,9 +562,10 @@ fn lot_views_all(company: &str, item: &str, warehouse: &str) -> Result<Vec<Strin
         .collect())
 }
 
-fn do_confirm_so(input: Id) -> Result<Record> {
+fn do_confirm_so(mut input: Id) -> Result<Record> {
     require_user()?;
     let so = require("so", &input.id, "sales order")?;
+    input.id = id_of(&so)?.to_string();
     if text(&so, "state") != Some("draft") {
         return Err(Error::msg("only a draft order can be confirmed"));
     }
@@ -584,18 +588,20 @@ fn do_confirm_so(input: Id) -> Result<Record> {
 }
 
 /// Hold stock for an order that was confirmed before the setting was on, or top up after a stock receipt.
-fn do_reserve_so(input: Id) -> Result<Value> {
+fn do_reserve_so(mut input: Id) -> Result<Value> {
     require_user()?;
     let so = require("so", &input.id, "sales order")?;
+    input.id = id_of(&so)?.to_string();
     if !matches!(text(&so, "state"), Some("confirmed" | "partially_delivered")) {
         return Err(Error::msg("hold stock for a confirmed order"));
     }
     Ok(json!({ "so": input.id, "lines": reserve_for_order(&so)? }))
 }
 
-fn do_deliver_so(input: DeliverSo) -> Result<Value> {
+fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
     require_user()?;
     let so = require("so", &input.so, "sales order")?;
+    input.so = id_of(&so)?.to_string();
     if matches!(text(&so, "state"), Some("draft" | "cancelled" | "closed")) {
         return Err(Error::msg("deliver a confirmed order"));
     }
@@ -742,9 +748,10 @@ fn do_deliver_so(input: DeliverSo) -> Result<Value> {
     }))
 }
 
-fn do_create_invoice(input: CreateInvoice) -> Result<Record> {
+fn do_create_invoice(mut input: CreateInvoice) -> Result<Record> {
     require_user()?;
     let so = require("so", &input.so, "sales order")?;
+    input.so = id_of(&so)?.to_string();
     if matches!(text(&so, "state"), Some("draft" | "cancelled")) {
         return Err(Error::msg("invoice a confirmed order"));
     }
@@ -865,9 +872,10 @@ fn emit_credit_note(id: &str, approved: Record) -> Result<Record> {
     Ok(approved)
 }
 
-fn do_approve_invoice(input: Id) -> Result<Record> {
+fn do_approve_invoice(mut input: Id) -> Result<Record> {
     require_user()?;
     let invoice = require("sales_invoice", &input.id, "invoice")?;
+    input.id = id_of(&invoice)?.to_string();
     if text(&invoice, "state") != Some("draft") {
         return Err(Error::msg("only a draft invoice can be approved"));
     }
@@ -902,16 +910,18 @@ fn do_approve_invoice(input: Id) -> Result<Record> {
     Ok(approved)
 }
 
-fn do_get_so(input: Id) -> Result<Value> {
+fn do_get_so(mut input: Id) -> Result<Value> {
     require_reader()?;
     let so = require("so", &input.id, "sales order")?;
+    input.id = id_of(&so)?.to_string();
     let lines = so_lines(&input.id)?;
     Ok(json!({ "so": so, "lines": lines }))
 }
 
-fn do_cancel_so(input: Id) -> Result<Record> {
+fn do_cancel_so(mut input: Id) -> Result<Record> {
     require_user()?;
     let so = require("so", &input.id, "sales order")?;
+    input.id = id_of(&so)?.to_string();
     if text(&so, "state") == Some("delivered") {
         return Err(Error::msg("a fully delivered order is closed, not cancelled"));
     }
@@ -951,9 +961,10 @@ fn require_draft(so: &Record, what: &str) -> Result<()> {
     Ok(())
 }
 
-fn do_update_so(input: UpdateSo) -> Result<Record> {
+fn do_update_so(mut input: UpdateSo) -> Result<Record> {
     require_user()?;
     let so = require("so", &input.id, "sales order")?;
+    input.id = id_of(&so)?.to_string();
     require_draft(&so, "the header")?;
     let mut data = json!({});
     if let Some(d) = input.order_date.filter(|d| !d.is_empty()) {
@@ -1077,9 +1088,10 @@ fn fold_line(model: &str, old: &Record, new: &Record, keep: &[&str]) -> Result<R
     Ok(updated)
 }
 
-fn do_remove_so_line(input: Id) -> Result<Record> {
+fn do_remove_so_line(mut input: Id) -> Result<Record> {
     require_user()?;
     let line = require("so_line", &input.id, "order line")?;
+    input.id = id_of(&line)?.to_string();
     let so_id = text(&line, "so").ok_or_else(|| Error::msg("the line has no order"))?.to_string();
     let so = require("so", &so_id, "sales order")?;
     require_draft(&so, "lines")?;
@@ -1089,9 +1101,10 @@ fn do_remove_so_line(input: Id) -> Result<Record> {
 }
 
 /// Deliver whatever is still open on every line, from the order's own warehouse and the usual lot choice.
-fn do_deliver_all_so(input: Id) -> Result<Value> {
+fn do_deliver_all_so(mut input: Id) -> Result<Value> {
     require_user()?;
     let so = require("so", &input.id, "sales order")?;
+    input.id = id_of(&so)?.to_string();
     let lines = so_lines(&input.id)?;
     let mut todo = Vec::new();
     for line in &lines {
@@ -1204,9 +1217,10 @@ struct UpdateInvoiceLine {
 
 /// Change the quantity or price of a draft invoice line. The quantity may go up to what is delivered and not yet
 /// invoiced on the order line (counting this line's own quantity back in).
-fn do_update_invoice_line(input: UpdateInvoiceLine) -> Result<Record> {
+fn do_update_invoice_line(mut input: UpdateInvoiceLine) -> Result<Record> {
     require_user()?;
     let line = require("sales_invoice_line", &input.id, "invoice line")?;
+    input.id = id_of(&line)?.to_string();
     let invoice_id = text(&line, "invoice").ok_or_else(|| Error::msg("the line has no invoice"))?.to_string();
     editable_invoice(&invoice_id)?;
     let qty = input.qty.with_scale(QTY_SCALE)?;

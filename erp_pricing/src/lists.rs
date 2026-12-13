@@ -2,7 +2,7 @@
 
 use aether_sdk::prelude::*;
 
-use crate::common::{require_reader, text, Record};
+use crate::common::{ require_reader, text, Record, id_of, require };
 
 #[derive(Deserialize, Default)]
 struct Filter {
@@ -32,7 +32,7 @@ struct ParentId {
 
 fn do_price_items_of(input: ParentId) -> Result<Vec<Record>> {
     require_reader()?;
-    let mut rows: Vec<Record> = db::find::<Record>("price_list_item").filter("price_list", input.id.as_str()).limit(1000).all()?;
+    let mut rows: Vec<Record> = db::find::<Record>("price_list_item").filter("price_list", id_of(&require("price_list", &input.id, "price list")?)?).limit(1000).all()?;
     rows.sort_by(|a, b| text(a, "item").cmp(&text(b, "item")));
     Ok(rows)
 }

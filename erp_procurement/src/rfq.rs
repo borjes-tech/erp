@@ -131,9 +131,10 @@ fn do_add_rfq_line(input: AddRfqLine) -> Result<Record> {
     db::create("rfq_line", &data).map_err(|e| e.or("could not add the RFQ line"))
 }
 
-fn do_send_rfq(input: Id) -> Result<Record> {
+fn do_send_rfq(mut input: Id) -> Result<Record> {
     require_user()?;
     let rfq = require("rfq", &input.id, "RFQ")?;
+    input.id = id_of(&rfq)?.to_string();
     if text(&rfq, "state") != Some("draft") {
         return Err(Error::msg("only a draft RFQ can be sent"));
     }
@@ -149,9 +150,10 @@ fn do_send_rfq(input: Id) -> Result<Record> {
     require("rfq", &input.id, "RFQ")
 }
 
-fn do_convert_rfq_to_po(input: Id) -> Result<Value> {
+fn do_convert_rfq_to_po(mut input: Id) -> Result<Value> {
     require_user()?;
     let rfq = require("rfq", &input.id, "RFQ")?;
+    input.id = id_of(&rfq)?.to_string();
     if !matches!(text(&rfq, "state"), Some("sent" | "draft")) {
         return Err(Error::msg("convert a draft or sent RFQ"));
     }
@@ -216,9 +218,10 @@ fn do_convert_rfq_to_po(input: Id) -> Result<Value> {
     }))
 }
 
-fn do_cancel_rfq(input: Id) -> Result<Record> {
+fn do_cancel_rfq(mut input: Id) -> Result<Record> {
     require_user()?;
     let rfq = require("rfq", &input.id, "RFQ")?;
+    input.id = id_of(&rfq)?.to_string();
     if text(&rfq, "state") == Some("awarded") {
         return Err(Error::msg("an awarded RFQ cannot be cancelled; cancel the purchase order instead"));
     }
@@ -228,9 +231,10 @@ fn do_cancel_rfq(input: Id) -> Result<Record> {
     db::update("rfq", &input.id, &json!({ "state": "cancelled" }))?.ok_or_else(|| Error::msg("the RFQ is gone"))
 }
 
-fn do_get_rfq(input: Id) -> Result<Value> {
+fn do_get_rfq(mut input: Id) -> Result<Value> {
     require_reader()?;
     let rfq = require("rfq", &input.id, "RFQ")?;
+    input.id = id_of(&rfq)?.to_string();
     let lines = rfq_lines(&input.id)?;
     Ok(json!({ "rfq": rfq, "lines": lines }))
 }
@@ -300,9 +304,10 @@ fn do_compare_rfqs(input: Group) -> Result<Value> {
 }
 
 /// Award one RFQ: it becomes the purchase order and the group's other open RFQs are cancelled.
-fn do_award_rfq(input: Id) -> Result<Value> {
+fn do_award_rfq(mut input: Id) -> Result<Value> {
     require_user()?;
     let rfq = require("rfq", &input.id, "RFQ")?;
+    input.id = id_of(&rfq)?.to_string();
     let group = text(&rfq, "request_group").map(str::to_string);
     let awarded = do_convert_rfq_to_po(Id { id: input.id.clone() })?;
     let mut cancelled = Vec::new();

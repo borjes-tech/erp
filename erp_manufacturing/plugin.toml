@@ -2,7 +2,7 @@
 name = "erp_manufacturing"
 icon_path = "assets/logo.svg"
 label = "Manufacturing"
-version = "0.1.0"
+version = "0.1.1"
 description = "Bills of materials and manufacturing orders on the stock ledger."
 long_description = """
 One manufacturing order: reserve materials, consume with a stock issue, produce with a stock receipt.

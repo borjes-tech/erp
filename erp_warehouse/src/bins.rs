@@ -119,9 +119,9 @@ fn do_create_bin(input: CreateBin) -> Result<Record> {
     db::create("wh_bin", &data).map_err(|e| e.or("could not create the bin (the code may be taken in this warehouse)"))
 }
 
-fn do_set_bin(input: SetBin) -> Result<Record> {
+fn do_set_bin(mut input: SetBin) -> Result<Record> {
     require_admin()?;
-    let _ = require("wh_bin", &input.id, "bin")?;
+    input.id = id_of(&require("wh_bin", &input.id, "bin")?)?.to_string();
     let mut changes = json!({});
     if let Some(name) = input.name {
         changes["name"] = json!(name.trim());

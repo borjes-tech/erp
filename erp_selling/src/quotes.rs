@@ -99,6 +99,9 @@ fn setting_for(company: &str) -> Result<Option<Record>> {
 }
 
 fn quote_lines(id: &str) -> Result<Vec<Record>> {
+    // A page sends the key alone; a filter needs `table:key`.
+    let parent = require("quotation", id, "quotation")?;
+    let id = id_of(&parent)?;
     let mut rows: Vec<Record> = db::find("quotation_line").filter("quotation", id).limit(500).all()?;
     rows.sort_by_key(|r| r.get("line_no").and_then(Value::as_i64).unwrap_or(0));
     Ok(rows)
@@ -244,9 +247,10 @@ fn require_draft(quote: &Record, what: &str) -> Result<()> {
     Ok(())
 }
 
-fn do_update_quotation(input: UpdateQuotation) -> Result<Record> {
+fn do_update_quotation(mut input: UpdateQuotation) -> Result<Record> {
     require_user()?;
     let quote = require("quotation", &input.id, "quotation")?;
+    input.id = id_of(&quote)?.to_string();
     require_draft(&quote, "the header")?;
     let mut data = json!({});
     if let Some(d) = input.quote_date.filter(|d| !d.is_empty()) {
@@ -360,9 +364,10 @@ fn fold_line(model: &str, old: &Record, new: &Record, keep: &[&str]) -> Result<R
     Ok(updated)
 }
 
-fn do_remove_quote_line(input: Id) -> Result<Record> {
+fn do_remove_quote_line(mut input: Id) -> Result<Record> {
     require_user()?;
     let line = require("quotation_line", &input.id, "quotation line")?;
+    input.id = id_of(&line)?.to_string();
     let quote_id = text(&line, "quotation").ok_or_else(|| Error::msg("the line has no quotation"))?.to_string();
     let quote = require("quotation", &quote_id, "quotation")?;
     require_draft(&quote, "lines")?;
@@ -381,9 +386,10 @@ fn do_convert_with_optional(input: Id) -> Result<Value> {
     do_convert(Convert { id: input.id, take_optional: Some(optional) })
 }
 
-fn do_send_quotation(input: Id) -> Result<Record> {
+fn do_send_quotation(mut input: Id) -> Result<Record> {
     require_user()?;
     let quote = require("quotation", &input.id, "quotation")?;
+    input.id = id_of(&quote)?.to_string();
     if text(&quote, "state") != Some("draft") {
         return Err(Error::msg("only a draft quotation can be sent"));
     }
@@ -406,9 +412,10 @@ fn set_state(id: &str, from: &[&str], to: &str) -> Result<Record> {
     db::update("quotation", id, &json!({ "state": to }))?.ok_or_else(|| Error::msg("the quotation is gone"))
 }
 
-fn do_convert(input: Convert) -> Result<Value> {
+fn do_convert(mut input: Convert) -> Result<Value> {
     require_user()?;
     let quote = require("quotation", &input.id, "quotation")?;
+    input.id = id_of(&quote)?.to_string();
     if !matches!(text(&quote, "state"), Some("sent" | "accepted")) {
         return Err(Error::msg("only a sent or accepted quotation can become an order"));
     }

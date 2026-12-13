@@ -119,9 +119,10 @@ fn do_create_rule(input: RuleInput) -> Result<Record> {
     db::create("reorder_rule", &data).map_err(|e| e.or("could not create the rule (one rule per item and warehouse)"))
 }
 
-fn do_set_rule(input: SetRule) -> Result<Record> {
+fn do_set_rule(mut input: SetRule) -> Result<Record> {
     require_admin()?;
     let current = require("reorder_rule", &input.id, "rule")?;
+    input.id = id_of(&current)?.to_string();
     let min = match input.min_qty {
         Some(v) => v.with_scale(QTY_SCALE)?,
         None => qty_of(&current, "min_qty")?,
@@ -250,14 +251,15 @@ fn do_evaluate(input: Evaluate) -> Result<Value> {
 }
 
 /// Shortfall of a confirmed sales order against free stock: one request per short line.
-fn do_request_for_so(input: ForSo) -> Result<Value> {
+fn do_request_for_so(mut input: ForSo) -> Result<Value> {
     require_admin()?;
     let so = require("erp_selling.so", &input.so, "sales order")?;
+    input.so = id_of(&so)?.to_string();
     if !matches!(text(&so, "state"), Some("confirmed" | "partially_delivered")) {
         return Err(Error::msg("check shortfall for a confirmed order"));
     }
     let company_id = text(&so, "company").unwrap_or_default().to_string();
-    let lines: Vec<Record> = db::find("erp_selling.so_line").filter("so", input.so.as_str()).limit(500).all()?;
+    let lines: Vec<Record> = db::find("erp_selling.so_line").filter("so", id_of(&so)?).limit(500).all()?;
     let mut created = Vec::new();
     for line in &lines {
         let line_id = id_of(line)?.to_string();
@@ -330,9 +332,10 @@ fn finish(request_id: &str, kind: &str, result_id: &str) -> Result<Record> {
     .ok_or_else(|| Error::msg("the request is gone"))
 }
 
-fn do_convert(input: Convert) -> Result<Value> {
+fn do_convert(mut input: Convert) -> Result<Value> {
     require_admin()?;
     let request = require("replenish_request", &input.id, "request")?;
+    input.id = id_of(&request)?.to_string();
     if text(&request, "state") != Some("open") {
         return Err(Error::msg("only an open request can be converted"));
     }
@@ -390,9 +393,10 @@ fn do_convert(input: Convert) -> Result<Value> {
     }
 }
 
-fn do_cancel_request(input: Id) -> Result<Record> {
+fn do_cancel_request(mut input: Id) -> Result<Record> {
     require_admin()?;
     let request = require("replenish_request", &input.id, "request")?;
+    input.id = id_of(&request)?.to_string();
     if text(&request, "state") != Some("open") {
         return Err(Error::msg("only an open request can be cancelled"));
     }

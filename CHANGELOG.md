@@ -2,6 +2,14 @@
 
 Notable changes to the Aether ERP plugins, newest first. Dates are commit dates.
 
+## 2026-12-13
+- Fix: on document pages (orders, invoices, bills, BOMs, price lists, items, inspections, sales) the line tables failed to load and buttons such as Confirm failed, because the page sends the record's key and filters and saves need the full id. `erp_inventory` 0.1.2, `erp_item` 0.1.1, `erp_manufacturing` 0.1.1, `erp_pos` 0.1.2, `erp_pricing` 0.1.1, `erp_procurement` 0.1.2, `erp_quality` 0.1.1, `erp_replenishment` 0.1.1, `erp_selling` 0.1.2, `erp_warehouse` 0.1.1.
+- Fix: the warehouse dropdown on the scrap, bin, pick and putaway forms failed to load (`erp_inventory` 0.1.2: `list_warehouses` no longer requires a company).
+- Fix: the inventory analytics board failed once there were more than 64 stock moves (`erp_inventory` 0.1.2).
+- Fix: confirming many orders at the same moment refused some with "too many documents were numbered" (`erp_selling` 0.1.2, `erp_procurement` 0.1.2).
+- `tests/erp_e2e.py`: waits for a new company to be ready, finds it by name, checks the fixes above, and `--keys` runs everything with the ids a page sends. `tests/README.md` lists the roles the script needs.
+- Workspace 0.1.1.
+
 ## 2026-12-08
 - `erp_pos` 0.1.1: a sale paid twice at once is paid once (the second payment's stock issue is taken back, retried until it is), and a sale voided twice at once is voided once.
 - `tests/erp_e2e.py`: new sections 12 (ten stock issues and six sales orders at the same moment) and 13 (point of sale). The test owner also needs `party.party_admin`, `currency.currency_admin` and `uom.uom_admin` (tests/README.md).

@@ -61,9 +61,10 @@ fn do_create_count(input: CreateCount) -> Result<Record> {
     db::create("stock_count", &data).map_err(|e| e.or("could not start the count"))
 }
 
-fn do_set_count_line(input: CountLine) -> Result<Record> {
+fn do_set_count_line(mut input: CountLine) -> Result<Record> {
     require_user()?;
     let count = require("stock_count", &input.count, "count")?;
+    input.count = id_of(&count)?.to_string();
     if text(&count, "state") != Some("draft") {
         return Err(Error::msg("only a draft count can be changed"));
     }
@@ -100,7 +101,7 @@ fn do_set_count_line(input: CountLine) -> Result<Record> {
         }
         data["unit_cost"] = json!(cost);
     }
-    let existing: Vec<Record> = db::find("stock_count_line").filter("count", input.count.as_str()).limit(2000).all()?;
+    let existing: Vec<Record> = db::find("stock_count_line").filter("count", id_of(&require("stock_count", &input.count, "count")?)?).limit(2000).all()?;
     let same = existing
         .iter()
         .find(|r| text(r, "item") == Some(id_of(&item).unwrap_or_default()) && text(r, "lot") == lot);
@@ -146,16 +147,17 @@ fn gain_cost(line: &Record, company: &str, item: &str, warehouse: &str, date: &s
 }
 
 /// Compare counted with system quantities and post the differences: gains as one adjustment, losses as another.
-fn do_post_count(input: Id) -> Result<Value> {
+fn do_post_count(mut input: Id) -> Result<Value> {
     require_user()?;
     let count = require("stock_count", &input.id, "count")?;
+    input.id = id_of(&count)?.to_string();
     if text(&count, "state") != Some("draft") {
         return Err(Error::msg("only a draft count can be posted"));
     }
     let company = text(&count, "company").unwrap_or_default().to_string();
     let warehouse = text(&count, "warehouse").unwrap_or_default().to_string();
     let date = text(&count, "count_date").unwrap_or_default().to_string();
-    let lines: Vec<Record> = db::find("stock_count_line").filter("count", input.id.as_str()).limit(2000).all()?;
+    let lines: Vec<Record> = db::find("stock_count_line").filter("count", id_of(&require("stock_count", &input.id, "count")?)?).limit(2000).all()?;
     if lines.is_empty() {
         return Err(Error::msg("count something before posting"));
     }
@@ -242,9 +244,10 @@ fn do_post_count(input: Id) -> Result<Value> {
     }))
 }
 
-fn do_cancel_count(input: Id) -> Result<Record> {
+fn do_cancel_count(mut input: Id) -> Result<Record> {
     require_user()?;
     let count = require("stock_count", &input.id, "count")?;
+    input.id = id_of(&count)?.to_string();
     if text(&count, "state") != Some("draft") {
         return Err(Error::msg("only a draft count can be cancelled"));
     }

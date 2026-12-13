@@ -82,9 +82,9 @@ fn do_create_work_center(input: WorkCenterInput) -> Result<Record> {
     .map_err(|e| e.or("could not create the work center (the code may be taken)"))
 }
 
-fn do_set_work_center(input: SetWorkCenter) -> Result<Record> {
+fn do_set_work_center(mut input: SetWorkCenter) -> Result<Record> {
     require_user()?;
-    let _ = require("work_center", &input.id, "work center")?;
+    input.id = id_of(&require("work_center", &input.id, "work center")?)?.to_string();
     let mut changes = json!({});
     if let Some(n) = input.name {
         changes["name"] = json!(n.trim());
@@ -102,9 +102,10 @@ fn do_set_work_center(input: SetWorkCenter) -> Result<Record> {
     db::update("work_center", &input.id, &changes)?.ok_or_else(|| Error::msg("the work center is gone"))
 }
 
-fn do_add_bom_operation(input: BomOperationInput) -> Result<Record> {
+fn do_add_bom_operation(mut input: BomOperationInput) -> Result<Record> {
     require_user()?;
     let bom = require("bom", &input.bom, "BOM")?;
+    input.bom = id_of(&bom)?.to_string();
     let wc = require("work_center", &input.work_center, "work center")?;
     if text(&wc, "company") != text(&bom, "company") {
         return Err(Error::msg("the work center belongs to another company"));
@@ -112,7 +113,7 @@ fn do_add_bom_operation(input: BomOperationInput) -> Result<Record> {
     if wc.get("active") == Some(&json!(false)) {
         return Err(Error::msg("the work center is not active"));
     }
-    let existing: Vec<Record> = db::find("bom_operation").filter("bom", input.bom.as_str()).limit(200).all()?;
+    let existing: Vec<Record> = db::find("bom_operation").filter("bom", id_of(&require("bom", &input.bom, "BOM")?)?).limit(200).all()?;
     let seq = existing.iter().map(|r| r.get("seq").and_then(Value::as_i64).unwrap_or(0)).max().unwrap_or(0) + 10;
     db::create(
         "bom_operation",
@@ -157,6 +158,9 @@ pub(crate) fn snapshot_operations(mo_id: &str, bom_id: &str, mo_qty: Decimal, bo
 }
 
 pub(crate) fn mo_operations(mo_id: &str) -> Result<Vec<Record>> {
+    // A page sends the key alone; a filter needs `table:key`.
+    let parent = require("mo", mo_id, "manufacturing order")?;
+    let mo_id = id_of(&parent)?;
     let mut rows: Vec<Record> = db::find("mo_operation").filter("mo", mo_id).limit(200).all()?;
     rows.sort_by_key(|r| r.get("seq").and_then(Value::as_i64).unwrap_or(0));
     Ok(rows)

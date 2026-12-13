@@ -73,9 +73,9 @@ fn needs_for(bom: &str, qty: Decimal) -> Result<Vec<Need>> {
     explode_tree(bom, qty, &mut fetch)
 }
 
-fn do_explode_bom(input: Explode) -> Result<Value> {
+fn do_explode_bom(mut input: Explode) -> Result<Value> {
     require_reader()?;
-    let _ = require("bom", &input.bom, "BOM")?;
+    input.bom = id_of(&require("bom", &input.bom, "BOM")?)?.to_string();
     let needs = needs_for(&input.bom, input.qty)?;
     let raw = raw_materials(&needs)?;
     Ok(json!({
@@ -85,9 +85,10 @@ fn do_explode_bom(input: Explode) -> Result<Value> {
 }
 
 /// Material cost per raw item plus routing cost of the BOM and every sub-assembly BOM in the tree.
-fn do_rollup_cost(input: Rollup) -> Result<Value> {
+fn do_rollup_cost(mut input: Rollup) -> Result<Value> {
     require_reader()?;
     let bom = require("bom", &input.bom, "BOM")?;
+    input.bom = id_of(&bom)?.to_string();
     let company = require("company.company", &input.company, "company")?;
     let qty = input.qty.unwrap_or_else(|| Decimal::parse("1").unwrap()).with_scale(QTY_SCALE)?;
     let needs = needs_for(&input.bom, qty)?;
@@ -152,13 +153,14 @@ fn do_rollup_cost(input: Rollup) -> Result<Value> {
 }
 
 /// One child order per sub-assembly component of a draft or confirmed order, for the quantity it needs.
-fn do_create_child_mos(input: Id) -> Result<Value> {
+fn do_create_child_mos(mut input: Id) -> Result<Value> {
     require_user()?;
     let mo = require("mo", &input.id, "manufacturing order")?;
+    input.id = id_of(&mo)?.to_string();
     if !matches!(text(&mo, "state"), Some("draft" | "confirmed")) {
         return Err(Error::msg("create child orders before the order is reserved"));
     }
-    let existing: Vec<Record> = db::find("mo").filter("parent_mo", input.id.as_str()).limit(200).all()?;
+    let existing: Vec<Record> = db::find("mo").filter("parent_mo", id_of(&require("mo", &input.id, "manufacturing order")?)?).limit(200).all()?;
     if !existing.is_empty() {
         return Err(Error::msg("child orders already exist for this order"));
     }

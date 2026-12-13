@@ -194,7 +194,7 @@ fn do_list(input: ListFilter) -> Result<Vec<Record>> {
 
 fn do_list_lines(input: Id) -> Result<Vec<Record>> {
     require_reader()?;
-    let mut rows: Vec<Record> = db::find::<Record>("pick_line").filter("pick", input.pick.as_str()).limit(500).all()?;
+    let mut rows: Vec<Record> = db::find::<Record>("pick_line").filter("pick", id_of(&require("pick_list", &input.pick, "pick list")?)?).limit(500).all()?;
     rows.sort_by_key(|r| r.get("position").and_then(Value::as_i64).unwrap_or(0));
     Ok(rows)
 }

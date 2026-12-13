@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
-use crate::common::{dec, qty_of, require_reader, text, Record};
+use crate::common::{ dec, qty_of, require_reader, text, Record, id_of, require };
 
 #[derive(Deserialize, Default)]
 struct Filter {
@@ -68,7 +68,7 @@ struct ParentId {
 
 fn children(model: &str, parent_field: &str, id: &str, order: &str) -> Result<Vec<Record>> {
     require_reader()?;
-    let mut rows: Vec<Record> = db::find::<Record>(model).filter(parent_field, id).limit(500).all()?;
+    let mut rows: Vec<Record> = db::find::<Record>(model).filter(parent_field, id_of(&require(parent_field, id, "record")?)?).limit(500).all()?;
     rows.sort_by_key(|r| r.get(order).and_then(Value::as_i64).unwrap_or(0));
     Ok(rows)
 }

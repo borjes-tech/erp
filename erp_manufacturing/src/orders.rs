@@ -67,6 +67,9 @@ pub(crate) fn components_of(bom_id: &str) -> Result<Vec<BomComponent>> {
 }
 
 pub(crate) fn mo_components(mo_id: &str) -> Result<Vec<Record>> {
+    // A page sends the key alone; a filter needs `table:key`.
+    let parent = require("mo", mo_id, "manufacturing order")?;
+    let mo_id = id_of(&parent)?;
     let mut rows: Vec<Record> = db::find("mo_component").filter("mo", mo_id).limit(500).all()?;
     rows.sort_by_key(|r| r.get("line_no").and_then(Value::as_i64).unwrap_or(0));
     Ok(rows)
@@ -204,9 +207,10 @@ fn do_create_mo(input: CreateMo) -> Result<Record> {
     db::create("mo", &data).map_err(|e| e.or("could not create the manufacturing order"))
 }
 
-fn do_confirm_mo(input: Id) -> Result<Record> {
+fn do_confirm_mo(mut input: Id) -> Result<Record> {
     require_user()?;
     let mo = require("mo", &input.id, "manufacturing order")?;
+    input.id = id_of(&mo)?.to_string();
     if text(&mo, "state") != Some("draft") {
         return Err(Error::msg("only a draft order can be confirmed"));
     }
@@ -238,9 +242,10 @@ fn do_confirm_mo(input: Id) -> Result<Record> {
     require("mo", &input.id, "manufacturing order")
 }
 
-fn do_reserve_mo(input: Id) -> Result<Record> {
+fn do_reserve_mo(mut input: Id) -> Result<Record> {
     require_user()?;
     let mo = require("mo", &input.id, "manufacturing order")?;
+    input.id = id_of(&mo)?.to_string();
     if text(&mo, "state") == Some("reserved") {
         return Ok(mo);
     }
@@ -285,9 +290,10 @@ fn release_reservations(mo_id: &str, company: &str, warehouse: &str, exploded: &
     Ok(())
 }
 
-fn do_complete_mo(input: Id) -> Result<Value> {
+fn do_complete_mo(mut input: Id) -> Result<Value> {
     require_user()?;
     let mo = require("mo", &input.id, "manufacturing order")?;
+    input.id = id_of(&mo)?.to_string();
     if text(&mo, "state") == Some("done") {
         return Ok(json!({
             "mo": mo,
@@ -457,9 +463,10 @@ fn do_complete_mo(input: Id) -> Result<Value> {
     Ok(json!({ "mo": done, "consume": consume_posted, "produce": produce_posted }))
 }
 
-fn do_cancel_mo(input: Id) -> Result<Record> {
+fn do_cancel_mo(mut input: Id) -> Result<Record> {
     require_user()?;
     let mo = require("mo", &input.id, "manufacturing order")?;
+    input.id = id_of(&mo)?.to_string();
     if matches!(text(&mo, "state"), Some("done" | "cancelled")) {
         return Err(Error::msg("this order cannot be cancelled"));
     }
@@ -478,9 +485,10 @@ fn do_cancel_mo(input: Id) -> Result<Record> {
     db::update("mo", &input.id, &json!({ "state": "cancelled" }))?.ok_or_else(|| Error::msg("the order is gone"))
 }
 
-fn do_get_mo(input: Id) -> Result<Value> {
+fn do_get_mo(mut input: Id) -> Result<Value> {
     require_reader()?;
     let mo = require("mo", &input.id, "manufacturing order")?;
+    input.id = id_of(&mo)?.to_string();
     let bom = require("bom", text(&mo, "bom").unwrap_or_default(), "BOM")?;
     let lines = bom_lines(id_of(&bom)?)?;
     let snapshot = mo_components(&input.id)?;
@@ -494,9 +502,10 @@ fn do_get_mo(input: Id) -> Result<Value> {
     }))
 }
 
-fn do_get_bom(input: Id) -> Result<Value> {
+fn do_get_bom(mut input: Id) -> Result<Value> {
     require_reader()?;
     let bom = require("bom", &input.id, "BOM")?;
+    input.id = id_of(&bom)?.to_string();
     let lines = bom_lines(&input.id)?;
     Ok(json!({ "bom": bom, "lines": lines }))
 }

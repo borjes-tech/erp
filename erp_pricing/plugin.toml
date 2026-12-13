@@ -2,7 +2,7 @@
 name = "erp_pricing"
 icon_path = "assets/logo.svg"
 label = "Pricing & taxes"
-version = "0.1.0"
+version = "0.1.1"
 description = "Taxes, payment terms and price lists for buying and selling."
 long_description = """
 Tax rates (percent or fixed, tax-inclusive or exclusive), payment terms with due dates and early-payment

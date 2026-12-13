@@ -131,7 +131,7 @@ fn do_list(input: ListFilter) -> Result<Vec<Record>> {
 
 fn do_list_packages(input: Id) -> Result<Vec<Record>> {
     require_reader()?;
-    db::find("shipment_package").filter("shipment", input.shipment.as_str()).limit(500).all()
+    db::find("shipment_package").filter("shipment", id_of(&require("shipment", &input.shipment, "shipment")?)?).limit(500).all()
 }
 
 handler! {

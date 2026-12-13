@@ -102,8 +102,9 @@ fn format_number(prefix: &str, year: i32, n: i64) -> String {
     format!("{prefix}-{year}-{n:05}")
 }
 
-/// Retries when the counter was taken by someone else at the same moment.
-const NUMBER_ATTEMPTS: usize = 8;
+/// Rounds to try when others take the counter at the same moment: each round at least one caller gets through.
+/// shortcut: 64; a busier counter needs the number assigned inside the database.
+const NUMBER_ATTEMPTS: usize = 64;
 
 /// Take the next number of `prefix` for the company and year of `date`, at once and for good: two callers at
 /// the same moment never get the same number (the counter only moves on from the value it was read at).

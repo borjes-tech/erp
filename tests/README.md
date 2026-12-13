@@ -13,7 +13,7 @@ cd projects/test
 A="../../aether/target/debug/aether -c aether.toml"
 P=../../plugins/borjestech
 $A --load-plugins $P/base $P/crm $P/erp
-for p in erp_item erp_pricing erp_inventory erp_procurement erp_manufacturing erp_selling erp_replenishment erp_quality erp_warehouse; do
+for p in erp_item erp_pricing erp_inventory erp_procurement erp_manufacturing erp_selling erp_replenishment erp_quality erp_warehouse erp_pos; do
   $A --install-plugin $p --org main
 done
 for u in erp_owner erp_buyer; do
@@ -22,7 +22,7 @@ done
 for r in org_admin company.company_owner erp_item.item_admin erp_pricing.pricing_admin erp_inventory.stock_admin \
          erp_procurement.purchase_admin erp_manufacturing.mfg_admin erp_selling.sales_admin \
          erp_replenishment.replenish_admin erp_quality.quality_admin erp_warehouse.wh_admin crm.crm_admin \
-         party.party_admin currency.currency_admin uom.uom_admin; do
+         party.party_admin currency.currency_admin uom.uom_admin gl.gl_admin erp_pos.pos_manager; do   # gl.gl_admin: section 10; pos_manager: section 13
   $A --grant-role $r --username erp_owner --org main      # org_admin is held to a plugin's rules like any other role
 done
 $A --grant-role erp_procurement.purchase_user --username erp_buyer --org main

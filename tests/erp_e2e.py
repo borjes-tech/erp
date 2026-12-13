@@ -5,7 +5,7 @@
 #
 # Usage: python3 erp_e2e.py [--base http://localhost:7890] [--org erp_test] [-v]
 # Every run makes fresh items, parties and warehouses, so it can run again on the same organization.
-import argparse, json, secrets, sys, threading, urllib.error, urllib.request
+import argparse, json, secrets, sys, threading, time, urllib.error, urllib.request
 from decimal import Decimal
 
 ap = argparse.ArgumentParser()
@@ -16,9 +16,13 @@ ap.add_argument("--buyer", default="erp_buyer")
 ap.add_argument("--password", default="Test-pass-123")
 ap.add_argument("--date", default="2026-10-01")
 ap.add_argument("-v", action="store_true")
+ap.add_argument("--keys", action="store_true", help="send record ids as a page does: the key alone, without `table:`")
 args = ap.parse_args()
 RUN = secrets.token_hex(3)
 D0 = args.date
+
+
+PAGE_IDS = ("id", "so", "po", "quotation", "invoice", "bill", "mo", "bom", "count", "landed", "rfq", "sale", "inspection", "shipment", "pick")
 
 
 class Failed(Exception):
@@ -61,7 +65,12 @@ class Session:
         return data
 
     def call(self, plugin, function, body=None):
-        answer = self.post(f"/api/plugins/{plugin}/{function}", body or {})
+        body = dict(body or {})
+        if args.keys and plugin.startswith("erp_"):
+            for name in PAGE_IDS:  # what a document page fills from its address
+                if isinstance(body.get(name), str) and ":" in body[name]:
+                    body[name] = body[name].split(":", 1)[1]
+        answer = self.post(f"/api/plugins/{plugin}/{function}", body)
         if args.v:
             print(f"    {self.name} {plugin}.{function} -> {json.dumps(answer)[:300]}")
         return answer
@@ -109,7 +118,7 @@ if not units:
     units = owner.call("uom", "list_units", {})["rows"]
 unit = next((u for u in units if u.get("code") in ("unit", "units", "pcs", "ea", "each")), units[0])
 case = next((u for u in units if u.get("code") in ("dozen", "case", "box", "pack")), None)
-companies = owner.call("company", "list_companies", {})["rows"]
+companies = owner.call("company", "list_companies", {"filter": {"name": "ERP Test Co"}})["rows"]
 company = next((c for c in companies if c.get("name") == "ERP Test Co"), None) or owner.call(
     "company", "create_company", {"name": "ERP Test Co", "currency_code": "USD"})
 CO = company["id"]
@@ -121,7 +130,14 @@ for person in (owner, buyer):
     except Failed as failure:
         if "already has access" not in json.dumps(failure.data):
             raise
-    person.post("/api/ui/company", {"id": CO}, method="PUT")
+    for attempt in range(60):
+        try:
+            person.post("/api/ui/company", {"id": CO}, method="PUT")
+            break
+        except Failed:  # a new company's database is still being made
+            if attempt == 59:
+                raise
+            time.sleep(1)
 supplier = owner.call("party", "create_organization", {"name": f"Supplier {RUN}", "is_supplier": True})
 customer = owner.call("party", "create_organization", {"name": f"Customer {RUN}", "is_customer": True})
 category = owner.call("erp_item", "create_category", {"code": f"cat{RUN}", "name": f"Goods {RUN}", "valuation_method": "average"})
@@ -137,6 +153,11 @@ widget = make_item("wid", "Widget")
 part_a = make_item("pta", "Part A")
 part_b = make_item("ptb", "Part B")
 house = owner.call("erp_inventory", "create_warehouse", {"code": f"wh{RUN}", "name": f"Main {RUN}", "company": CO})
+try:  # the warehouse dropdown on the scrap, bin, pick and putaway forms sends no company
+    offered = [w["id"] for w in owner.call("erp_inventory", "list_warehouses", {})]
+except Failed as failure:
+    offered = failure.data
+check("the warehouse dropdown lists this company's warehouses without being told the company", house["id"] in offered, offered)
 WH = house["id"]
 
 
@@ -466,14 +487,28 @@ check("ten issues of 2 from 10 on hand at once: at most five post and none goes 
 numbers = [p.get("number") for p in posted]
 check("the stock documents posted at once have different numbers", len(set(numbers)) == len(numbers), numbers)
 orders = []
-for _ in range(6):
+for _ in range(12):
     o = owner.call("erp_selling", "create_so", {"company": CO, "customer": customer["id"], "currency": "USD", "order_date": D0, "warehouse": WH})
     owner.call("erp_selling", "add_so_line", {"so": o["id"], "item": widget["id"], "qty": "1", "unit_price": "5.00"})
     orders.append(o["id"])
 answers = all_at_once([lambda i=i: owner.call("erp_selling", "confirm_so", {"id": i}) for i in orders])
 numbers = [owner.call("erp_selling", "get_so", {"id": i})["so"].get("number") for i in orders]
-check("six sales orders confirmed at once get six different numbers",
-      not any(isinstance(a, Failed) for a in answers) and len(set(numbers)) == 6 and None not in numbers, (answers, numbers))
+check("twelve sales orders confirmed at once get twelve different numbers",
+      not any(isinstance(a, Failed) for a in answers) and len(set(numbers)) == 12 and None not in numbers, (answers, numbers))
+
+# The analytics board reads the lines of every recent move: it must still answer once there are many.
+for _ in range(65):
+    m = owner.call("erp_inventory", "draft_receipt", {"company": CO, "posting_date": D0, "currency": "USD"})
+    owner.call("erp_inventory", "add_line", {"move": m["id"], "item": racer["id"], "qty": "1", "warehouse": WH, "unit_cost": "10.00"})
+    owner.call("erp_inventory", "post_move", {"id": m["id"]})
+board = None
+try:
+    board = owner.call("erp_inventory", "analytics_board", {})
+except Failed as failure:
+    board = failure
+moves = len(owner.call("erp_inventory", "list_moves", {}))
+check("the analytics board still answers with more than 64 stock moves", moves > 64 and not isinstance(board, Failed),
+      (moves, getattr(board, "data", "")))
 
 # ---------------------------------------------------------------------------------------------------------------
 print("13. point of sale: a sale is paid once and voided once (only when erp_pos is installed)")
@@ -497,6 +532,35 @@ if installed(owner, "erp_pos", "list_profiles"):
     check("the session closes", closed.get("state") == "closed", closed)
 else:
     print("  skip  erp_pos is not installed")
+
+# ---------------------------------------------------------------------------------------------------------------
+print("14. document pages: the address carries only the record's key, and the line tables must load with it")
+for plugin, parents, lists in [
+    ("erp_selling", "list_sos", ["list_so_lines"]), ("erp_selling", "list_quotations", ["list_quotation_lines"]),
+    ("erp_selling", "list_invoices", ["list_invoice_lines"]), ("erp_procurement", "list_pos", ["list_po_lines"]),
+    ("erp_procurement", "list_rfqs", ["list_rfq_lines"]), ("erp_procurement", "list_bills", ["list_bill_lines"]),
+    ("erp_manufacturing", "list_boms", ["list_bom_lines", "list_bom_operations"]),
+    ("erp_manufacturing", "list_mos", ["list_mo_operations", "list_child_mos"]),
+    ("erp_pricing", "list_price_lists", ["list_price_list_items"]), ("erp_item", "list_items", ["list_item_suppliers", "list_item_customers", "list_item_uoms"]),
+    ("erp_quality", "list_inspections", ["list_readings"]), ("erp_inventory", "list_counts", ["list_count_lines"]),
+    ("erp_inventory", "list_landed_costs", ["list_landed_charges"]), ("erp_pos", "list_sales", ["list_sale_lines"]),
+]:
+    try:
+        rows = owner.call(plugin, parents, {})
+    except Failed:
+        print(f"  skip  {plugin}.{parents} cannot be listed")
+        continue
+    if not rows:
+        print(f"  skip  no record from {plugin}.{parents}")
+        continue
+    full = rows[0]["id"]
+    for name in lists:
+        arg = "inspection" if name == "list_readings" else "id"
+        try:
+            want, got = owner.call(plugin, name, {arg: full}), owner.call(plugin, name, {arg: full.split(":", 1)[1]})
+            check(f"{name} answers the same for the key alone", want == got, (len(want), len(got)))
+        except Failed as failure:
+            check(f"{name} answers the same for the key alone", False, failure.data.get("detail") or failure.data)
 
 passed = sum(1 for _, ok in results if ok)
 print(f"\n{passed}/{len(results)} checks passed (run {RUN})")

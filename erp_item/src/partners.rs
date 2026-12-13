@@ -119,7 +119,7 @@ fn do_set_item_supplier(input: SupplierInput) -> Result<Record> {
 
 fn do_list_item_suppliers(input: ItemRef) -> Result<Vec<Record>> {
     require_reader()?;
-    db::find("item_supplier").filter("item", &input.item).filter("active", true).limit(200).all()
+    db::find("item_supplier").filter("item", id_of(&require("item", &input.item, "item")?)?).filter("active", true).limit(200).all()
 }
 
 fn do_set_item_customer(input: CustomerInput) -> Result<Record> {
@@ -139,7 +139,7 @@ fn do_set_item_customer(input: CustomerInput) -> Result<Record> {
 
 fn do_list_item_customers(input: ItemRef) -> Result<Vec<Record>> {
     require_reader()?;
-    db::find("item_customer").filter("item", &input.item).filter("active", true).limit(200).all()
+    db::find("item_customer").filter("item", id_of(&require("item", &input.item, "item")?)?).filter("active", true).limit(200).all()
 }
 
 fn do_set_item_uom(input: UomInput) -> Result<Record> {
@@ -169,7 +169,7 @@ fn do_set_item_uom(input: UomInput) -> Result<Record> {
 
 fn do_list_item_uoms(input: ItemRef) -> Result<Vec<Record>> {
     require_reader()?;
-    db::find("item_uom").filter("item", &input.item).filter("active", true).limit(100).all()
+    db::find("item_uom").filter("item", id_of(&require("item", &input.item, "item")?)?).filter("active", true).limit(100).all()
 }
 
 /// Factor of `uom` in the item's own unit: 1 for that unit, else the item's row, else the

@@ -2,7 +2,7 @@
 name = "erp_replenishment"
 icon_path = "assets/logo.svg"
 label = "Replenishment"
-version = "0.1.0"
+version = "0.1.1"
 description = "Reorder rules and shortfall requests that become purchase or manufacturing orders."
 long_description = """
 Min/max reorder rules per item and warehouse, and demand-driven shortfall from sales orders. Each shortfall

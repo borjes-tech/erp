@@ -83,9 +83,10 @@ fn delivered_unit_cost(so_line_id: &str, item_id: &str, delivery_line: Option<&s
     Err(Error::msg("could not find the delivered cost for this item"))
 }
 
-fn do_return_from_customer(input: ReturnFromCustomer) -> Result<Value> {
+fn do_return_from_customer(mut input: ReturnFromCustomer) -> Result<Value> {
     require_user()?;
     let so = require("so", &input.so, "sales order")?;
+    input.so = id_of(&so)?.to_string();
     if matches!(text(&so, "state"), Some("draft" | "cancelled")) {
         return Err(Error::msg("only a confirmed order has delivered goods to return"));
     }
@@ -218,9 +219,10 @@ fn do_return_from_customer(input: ReturnFromCustomer) -> Result<Value> {
 }
 
 /// A credit note reverses part of an approved invoice at the invoice line's price, discount and tax.
-fn do_create_credit_note(input: CreateCreditNote) -> Result<Record> {
+fn do_create_credit_note(mut input: CreateCreditNote) -> Result<Record> {
     require_user()?;
     let invoice = require("sales_invoice", &input.invoice, "invoice")?;
+    input.invoice = id_of(&invoice)?.to_string();
     if text(&invoice, "kind") == Some("credit_note") {
         return Err(Error::msg("a credit note cannot be reversed again"));
     }

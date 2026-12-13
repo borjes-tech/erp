@@ -47,9 +47,10 @@ struct CreateDebitNote {
     lines: Vec<DebitLine>,
 }
 
-fn do_return_to_supplier(input: ReturnToSupplier) -> Result<Value> {
+fn do_return_to_supplier(mut input: ReturnToSupplier) -> Result<Value> {
     require_user()?;
     let po = require("po", &input.po, "purchase order")?;
+    input.po = id_of(&po)?.to_string();
     if matches!(text(&po, "state"), Some("draft" | "cancelled")) {
         return Err(Error::msg("only a confirmed order has received goods to return"));
     }
@@ -181,9 +182,10 @@ fn do_return_to_supplier(input: ReturnToSupplier) -> Result<Value> {
 }
 
 /// A debit note reverses part of an approved bill: lines repeat the bill line's price, discount and tax.
-fn do_create_debit_note(input: CreateDebitNote) -> Result<Record> {
+fn do_create_debit_note(mut input: CreateDebitNote) -> Result<Record> {
     require_user()?;
     let bill = require("purchase_bill", &input.bill, "bill")?;
+    input.bill = id_of(&bill)?.to_string();
     if text(&bill, "kind") == Some("debit_note") {
         return Err(Error::msg("a debit note cannot be reversed again"));
     }

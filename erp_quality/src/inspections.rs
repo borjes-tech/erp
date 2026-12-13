@@ -297,7 +297,7 @@ struct ReadingsOf {
 fn do_list_readings(input: ReadingsOf) -> Result<Vec<Record>> {
     require_reader()?;
     let mut rows: Vec<Record> = db::find::<Record>("quality_reading")
-        .filter("inspection", input.inspection.as_str())
+        .filter("inspection", id_of(&require("quality_inspection", &input.inspection, "inspection")?)?)
         .limit(500)
         .all()?;
     rows.sort_by_key(|r| r.get("position").and_then(Value::as_i64).unwrap_or(0));
