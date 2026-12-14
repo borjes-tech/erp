@@ -3,6 +3,12 @@
 Notable changes to the Aether ERP plugins, newest first. Dates are commit dates.
 
 ## 2026-12-14
+- `erp_inventory` 0.3.0: fix posting a stock count of more than about a dozen lines failing ("ran out of fuel"). The first 8 lines post at once and the rest in the background. New permissions: it queues jobs, and runs them as the person who posted.
+- `erp_inventory` 0.3.0: click a count line to enter its quantity.
+- `erp_inventory` 0.3.0: a count sheet now lists everything due (past 25 lines, the rest are added in the background), and "due" is judged warehouse by warehouse.
+- Workspace 0.3.0.
+
+## 2026-12-14
 - `erp_inventory` 0.2.0: "Count what is due" on Stock counts makes a count sheet for a warehouse: a line for each item and lot not counted within its schedule, ready to fill in. A count line may now have no quantity yet, and posting leaves such lines alone.
 - `erp_inventory` 0.2.0: fix inventory analytics and dashboards ignoring everything past the first 1000 rows.
 - Workspace 0.2.0.

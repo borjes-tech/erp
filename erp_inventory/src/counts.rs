@@ -2,11 +2,13 @@
 
 use aether_sdk::dates::parse_date;
 use aether_sdk::decimal::Decimal;
+use aether_sdk::context;
 use aether_sdk::prelude::*;
+use aether_sdk::scheduler;
 
-use crate::analytics::due_items;
+use crate::analytics::sheet_data;
 use crate::board_kit::key;
-use crate::common::{all_pages, id_of, qty_of, require, require_user, text, today, valuation_for, value_of, Record};
+use crate::common::{all_pages, id_of, qty_of, require, require_reader, require_user, text, today, valuation_for, value_of, Record};
 use crate::moves::{api_add_line, api_draft, api_post, open_layers};
 use crate::rules::{QTY_SCALE, VALUE_SCALE};
 
@@ -25,6 +27,18 @@ struct CountLine {
     #[serde(alias = "id")]
     count: String,
     item: String,
+    #[serde(default)]
+    lot: Option<String>,
+    counted_qty: Decimal,
+    #[serde(default)]
+    unit_cost: Option<Decimal>,
+}
+
+#[derive(Deserialize)]
+struct LineEdit {
+    id: String,
+    #[serde(default)]
+    item: Option<String>,
     #[serde(default)]
     lot: Option<String>,
     counted_qty: Decimal,
@@ -63,10 +77,6 @@ fn do_create_count(input: CreateCount) -> Result<Record> {
     db::create("stock_count", &data).map_err(|e| e.or("could not start the count"))
 }
 
-/// Lines on one count sheet.
-/// shortcut: a sheet stops at 200 lines, post it and make the next; raise it if people ask (a transaction holds 500).
-const SHEET_LINES: usize = 200;
-
 /// What goes on a sheet: each (item, lot) in stock here whose item is due, in the order the items are due.
 fn sheet_rows(due: &[String], stock: &[(String, Option<String>)]) -> Vec<(String, Option<String>)> {
     let mut rows: Vec<(usize, &(String, Option<String>))> = stock
@@ -75,7 +85,55 @@ fn sheet_rows(due: &[String], stock: &[(String, Option<String>)]) -> Vec<(String
         .collect();
     rows.sort();
     rows.dedup();
-    rows.into_iter().take(SHEET_LINES).map(|(_, row)| row.clone()).collect()
+    rows.into_iter().map(|(_, row)| row.clone()).collect()
+}
+
+/// Lines one call writes on a sheet.
+/// shortcut: the analysis takes most of a call's fuel (it runs out near 300 stocked items), so each call writes few
+/// lines and the rest follow in queued jobs; store due dates instead of recomputing them to go further.
+const SHEET_BATCH: usize = 25;
+
+/// The rows a sheet for this warehouse should have now.
+fn due_rows(company: &str, warehouse: &str) -> Result<Vec<(String, Option<String>)>> {
+    let (due, stock) = sheet_data(company, warehouse)?;
+    Ok(sheet_rows(&due, &stock))
+}
+
+/// Write the rows the count does not have yet: a batch now, the rest in a job that calls this again.
+fn add_sheet_lines(count: &str, rows: Vec<(String, Option<String>)>) -> Result<usize> {
+    let have: Vec<(String, Option<String>)> = count_lines(count)?
+        .iter()
+        .map(|l| (key(text(l, "item").unwrap_or_default()).to_string(), text(l, "lot").filter(|lot| !lot.is_empty()).map(str::to_string)))
+        .collect();
+    let todo: Vec<_> = rows.into_iter().filter(|(item, lot)| !have.contains(&(key(item).to_string(), lot.clone()))).collect();
+    let now = todo.len().min(SHEET_BATCH);
+    let remaining = todo.len() - now;
+    if now > 0 {
+        let mut tx = db::transaction();
+        for (item, lot) in &todo[..now] {
+            let mut line = json!({ "count": count, "item": item });
+            if let Some(lot) = lot {
+                line["lot"] = json!(lot);
+            }
+            tx = tx.create("stock_count_line", &line);
+        }
+        tx.run().map_err(|e| e.or("could not fill in the count sheet"))?;
+    }
+    if remaining > 0 {
+        queue_as_me("fill_count_sheet", count, remaining)?;
+    }
+    Ok(remaining)
+}
+
+/// Carry on with `function` for this count in a job, with this person's roles.
+fn queue_as_me(function: &str, count: &str, remaining: usize) -> Result<()> {
+    let user = context::current()?.actor.id.ok_or_else(|| Error::msg("sign in to work on a count"))?;
+    scheduler::enqueue(function)
+        .payload(&json!({ "id": count }))
+        .unique_key(&format!("{function}:{count}:{remaining}"))
+        .run_as(&user)
+        .send()?;
+    Ok(())
 }
 
 /// A new count with a line, still to be counted, for everything in the warehouse that is due.
@@ -83,31 +141,23 @@ fn do_create_count_sheet(input: CreateCount) -> Result<Record> {
     require_user()?;
     let company = id_of(&require("company.company", &input.company, "company")?)?.to_string();
     let warehouse = id_of(&require("stock_warehouse", &input.warehouse, "warehouse")?)?.to_string();
-    let layers = all_pages(
-        "stock_layer",
-        aether_sdk::db::Filter::eq("company", company.as_str())
-            .and(aether_sdk::db::Filter::eq("warehouse", warehouse.as_str()))
-            .and(aether_sdk::db::Filter::gt("remaining_qty", 0)),
-    )?;
-    let stock: Vec<(String, Option<String>)> = layers
-        .iter()
-        .filter_map(|l| Some((text(l, "item")?.to_string(), text(l, "lot").filter(|lot| !lot.is_empty()).map(str::to_string))))
-        .collect();
-    let rows = sheet_rows(&due_items(&company)?, &stock);
+    let rows = due_rows(&company, &warehouse)?;
     if rows.is_empty() {
         return Err(Error::msg("nothing in this warehouse is due for counting"));
     }
     let count = do_create_count(input)?;
-    let mut tx = db::transaction();
-    for (item, lot) in rows {
-        let mut line = json!({ "count": id_of(&count)?, "item": item });
-        if let Some(lot) = lot {
-            line["lot"] = json!(lot);
-        }
-        tx = tx.create("stock_count_line", &line);
-    }
-    tx.run().map_err(|e| e.or("could not fill in the count sheet"))?;
+    add_sheet_lines(id_of(&count)?, rows)?;
     Ok(count)
+}
+
+fn do_fill_count_sheet(input: Id) -> Result<Value> {
+    require_user()?;
+    let count = require("stock_count", &input.id, "count")?;
+    if text(&count, "state") != Some("draft") {
+        return Err(Error::msg("only a draft count can be changed"));
+    }
+    let rows = due_rows(text(&count, "company").unwrap_or_default(), text(&count, "warehouse").unwrap_or_default())?;
+    Ok(json!({ "remaining": add_sheet_lines(id_of(&count)?, rows)? }))
 }
 
 fn do_set_count_line(mut input: CountLine) -> Result<Record> {
@@ -150,14 +200,35 @@ fn do_set_count_line(mut input: CountLine) -> Result<Record> {
         }
         data["unit_cost"] = json!(cost);
     }
-    let existing: Vec<Record> = db::find("stock_count_line").filter("count", id_of(&require("stock_count", &input.count, "count")?)?).limit(2000).all()?;
+    let existing = count_lines(&input.count)?;
     let same = existing
         .iter()
         .find(|r| text(r, "item") == Some(id_of(&item).unwrap_or_default()) && text(r, "lot") == lot);
     match same {
+        Some(row) if has(row, "system_qty") => Err(Error::msg("this line is already posted")),
         Some(row) => db::update("stock_count_line", id_of(row)?, &data)?.ok_or_else(|| Error::msg("the line is gone")),
         None => db::create("stock_count_line", &data).map_err(|e| e.or("could not save the count line")),
     }
+}
+
+fn do_get_count_line(input: Id) -> Result<Record> {
+    require_reader()?;
+    require("stock_count_line", &input.id, "count line")
+}
+
+/// The quantity typed into one line of a count. The item and lot stay: another item is another line.
+fn do_update_count_line(input: LineEdit) -> Result<Record> {
+    require_user()?;
+    let line = require("stock_count_line", &input.id, "count line")?;
+    let count = text(&line, "count").unwrap_or_default().to_string();
+    let item = text(&line, "item").unwrap_or_default().to_string();
+    let lot = text(&line, "lot").map(str::to_string);
+    let other_item = input.item.as_deref().is_some_and(|i| !i.is_empty() && key(i) != key(&item));
+    let other_lot = input.lot.as_deref().is_some_and(|l| l.trim() != lot.as_deref().unwrap_or_default());
+    if other_item || other_lot {
+        return Err(Error::msg("to count another item or lot, use Count an item"));
+    }
+    do_set_count_line(CountLine { count, item, lot, counted_qty: input.counted_qty, unit_cost: input.unit_cost })
 }
 
 fn on_hand_qty(company: &str, item: &str, warehouse: &str, lot: Option<&str>) -> Result<Decimal> {
@@ -196,6 +267,18 @@ fn gain_cost(line: &Record, company: &str, item: &str, warehouse: &str, date: &s
 }
 
 /// Compare counted with system quantities and post the differences: gains as one adjustment, losses as another.
+/// Lines one call posts.
+/// shortcut: a call's fuel posts about a dozen lines, so the rest follows in queued jobs; raise it if posting gets cheaper.
+const POST_BATCH: usize = 8;
+
+fn has(line: &Record, field: &str) -> bool {
+    line.get(field).is_some_and(|v| !v.is_null())
+}
+
+fn count_lines(count: &str) -> Result<Vec<Record>> {
+    all_pages("stock_count_line", aether_sdk::db::Filter::eq("count", count))
+}
+
 fn do_post_count(mut input: Id) -> Result<Value> {
     require_user()?;
     let count = require("stock_count", &input.id, "count")?;
@@ -206,7 +289,18 @@ fn do_post_count(mut input: Id) -> Result<Value> {
     let company = text(&count, "company").unwrap_or_default().to_string();
     let warehouse = text(&count, "warehouse").unwrap_or_default().to_string();
     let date = text(&count, "count_date").unwrap_or_default().to_string();
-    let lines: Vec<Record> = db::find("stock_count_line").filter("count", id_of(&require("stock_count", &input.id, "count")?)?).limit(2000).all()?;
+    // A sheet starts with nothing counted: an empty line says nothing about the stock and must not write it off.
+    // A line with a system quantity is already posted: a long count is posted over several calls.
+    let all = count_lines(&input.id)?;
+    let counted: Vec<&Record> = all.iter().filter(|l| has(l, "counted_qty")).collect();
+    let uncounted = all.len() - counted.len();
+    if counted.is_empty() {
+        return Err(Error::msg("count something before posting"));
+    }
+    let todo: Vec<&Record> = counted.into_iter().filter(|l| !has(l, "system_qty")).collect();
+    let lines = &todo[..todo.len().min(POST_BATCH)];
+    let remaining = todo.len() - lines.len();
+    let batch = lines.first().map(|l| id_of(l)).transpose()?.unwrap_or_default().to_string();
 
     struct Diff {
         line_id: String,
@@ -216,15 +310,8 @@ fn do_post_count(mut input: Id) -> Result<Value> {
         diff: Decimal,
         cost: Option<Decimal>,
     }
-    // A sheet starts with nothing counted: an empty line says nothing about the stock and must not write it off.
-    let uncounted = lines.len();
-    let lines: Vec<&Record> = lines.iter().filter(|l| l.get("counted_qty").is_some_and(|v| !v.is_null())).collect();
-    let uncounted = uncounted - lines.len();
-    if lines.is_empty() {
-        return Err(Error::msg("count something before posting"));
-    }
     let mut diffs = Vec::new();
-    for line in &lines {
+    for line in lines {
         let item = text(line, "item").unwrap_or_default().to_string();
         let lot = text(line, "lot").filter(|l| !l.is_empty()).map(str::to_string);
         let system = on_hand_qty(&company, &item, &warehouse, lot.as_deref())?;
@@ -245,7 +332,7 @@ fn do_post_count(mut input: Id) -> Result<Value> {
                 "posting_date": date,
                 "source_kind": "erp_inventory.count",
                 "source_id": input.id,
-                "idem_key": format!("count:{}:{label}", input.id),
+                "idem_key": format!("count:{}:{label}:{batch}", input.id),
                 "reason": format!("Stock count {date}"),
             }),
         )?;
@@ -280,21 +367,31 @@ fn do_post_count(mut input: Id) -> Result<Value> {
     for d in &diffs {
         tx = tx.update("stock_count_line", &d.line_id, &json!({ "system_qty": d.system, "difference": d.diff }));
     }
-    let mut header = json!({ "state": "posted" });
-    if let Some(m) = &move_up {
-        header["move_up"] = json!(m);
+    let mut header = json!({});
+    if remaining == 0 {
+        header["state"] = json!("posted");
     }
-    if let Some(m) = &move_down {
-        header["move_down"] = json!(m);
+    // The count links the first adjustment each way; every one of them names the count as its source.
+    for (field, mv) in [("move_up", &move_up), ("move_down", &move_down)] {
+        if let (false, Some(m)) = (has(&count, field), mv) {
+            header[field] = json!(m);
+        }
     }
-    tx.update("stock_count", &input.id, &header).run().map_err(|e| e.or("could not close the count"))?;
+    if header != json!({}) {
+        tx = tx.update("stock_count", &input.id, &header);
+    }
+    tx.run().map_err(|e| e.or("could not close the count"))?;
+    if remaining > 0 {
+        queue_as_me("post_count", &input.id, remaining)?;
+    }
     Ok(json!({
         "count": require("stock_count", &input.id, "count")?,
         "gains": move_up,
         "losses": move_down,
-        "lines": diffs.len(),
-        "uncounted": uncounted,
+        "lines": lines.len(),
         "unchanged": diffs.iter().filter(|d| d.diff.is_zero()).count(),
+        "uncounted": uncounted,
+        "remaining": remaining,
     }))
 }
 
@@ -305,12 +402,18 @@ fn do_cancel_count(mut input: Id) -> Result<Record> {
     if text(&count, "state") != Some("draft") {
         return Err(Error::msg("only a draft count can be cancelled"));
     }
+    if count_lines(&input.id)?.iter().any(|l| has(l, "system_qty")) {
+        return Err(Error::msg("part of this count is already posted; post the count to finish it"));
+    }
     db::update("stock_count", &input.id, &json!({ "state": "cancelled" }))?.ok_or_else(|| Error::msg("the count is gone"))
 }
 
 handler! {
     fn create_count(input: CreateCount) -> Record { do_create_count(input) }
     fn create_count_sheet(input: CreateCount) -> Record { do_create_count_sheet(input) }
+    fn fill_count_sheet(input: Id) -> Value { do_fill_count_sheet(input) }
+    fn get_count_line(input: Id) -> Record { do_get_count_line(input) }
+    fn update_count_line(input: LineEdit) -> Record { do_update_count_line(input) }
     fn set_count_line(input: CountLine) -> Record { do_set_count_line(input) }
     fn post_count(input: Id) -> Value { do_post_count(input) }
     fn cancel_count(input: Id) -> Record { do_cancel_count(input) }

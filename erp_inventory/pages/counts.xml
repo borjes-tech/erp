@@ -11,7 +11,7 @@
       <column field="note" label="Note"/>
     </columns>
     <actions>
-      <action name="post_count" label="Post count" function="post_count" confirm="Post the differences as stock adjustments?"/>
+      <action name="post_count" label="Post count" function="post_count" confirm="Post the differences as stock adjustments? A long count is finished in the background."/>
       <action name="cancel_count" label="Cancel" function="cancel_count" confirm="Cancel this count?" danger="true"/>
     </actions>
     <empty title="No counts yet" description="Start a count, enter what was counted, then post it."/>

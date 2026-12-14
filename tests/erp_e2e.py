@@ -583,6 +583,49 @@ again = owner.call("erp_inventory", "create_count_sheet", {"company": CO, "wareh
 left = owner.call("erp_inventory", "list_count_lines", {"id": again["id"]})
 check("the next sheet asks only for the item still not counted", len(left) == 1 and left[0]["item"].split(":")[-1] == second["id"].split(":")[-1], left)
 
+key_of = lambda record_id: record_id.split(":")[-1]
+other = owner.call("erp_inventory", "create_warehouse", {"code": f"co{RUN}", "name": f"Other {RUN}", "company": CO})["id"]
+m = owner.call("erp_inventory", "draft_receipt", {"company": CO, "posting_date": D0, "currency": "USD"})
+owner.call("erp_inventory", "add_line", {"move": m["id"], "item": first["id"], "qty": "1", "warehouse": other, "unit_cost": "2.00"})
+owner.call("erp_inventory", "post_move", {"id": m["id"]})
+elsewhere = owner.call("erp_inventory", "create_count_sheet", {"company": CO, "warehouse": other})
+check("counted in one warehouse is still due in another", len(owner.call("erp_inventory", "list_count_lines", {"id": elsewhere["id"]})) == 1)
+
+many = owner.call("erp_inventory", "create_warehouse", {"code": f"cm{RUN}", "name": f"Many {RUN}", "company": CO})["id"]
+items = [make_item(f"csm{i}x", "Many") for i in range(30)]
+for k in range(0, 30, 10):
+    m = owner.call("erp_inventory", "draft_receipt", {"company": CO, "posting_date": D0, "currency": "USD"})
+    for item in items[k:k + 10]:
+        owner.call("erp_inventory", "add_line", {"move": m["id"], "item": item["id"], "qty": "5", "warehouse": many, "unit_cost": "2.00"})
+    owner.call("erp_inventory", "post_move", {"id": m["id"]})
+long = owner.call("erp_inventory", "create_count_sheet", {"company": CO, "warehouse": many})
+for _ in range(90):
+    lines = owner.call("erp_inventory", "list_count_lines", {"id": long["id"]})
+    if len(lines) >= 30:
+        break
+    time.sleep(1)
+check("a sheet gets every due item, the last ones in the background", len(lines) == 30, len(lines))
+line = owner.call("erp_inventory", "get_count_line", {"id": lines[0]["id"]})
+refused("a line cannot be turned into another item", lambda: owner.call("erp_inventory", "update_count_line", {"id": line["id"], "item": first["id"], "counted_qty": "1"}), ("Count an item",))
+for n, l in enumerate(lines):
+    owner.call("erp_inventory", "update_count_line", {"id": l["id"], "item": l["item"], "counted_qty": "6" if n % 2 else "4"})
+posted = owner.call("erp_inventory", "post_count", {"id": long["id"]})
+check("a long count posts a first batch and queues the rest", posted["lines"] < 30 and posted["remaining"] == 30 - posted["lines"], posted)
+refused("a partly posted count cannot be cancelled", lambda: owner.call("erp_inventory", "cancel_count", {"id": long["id"]}), ("already posted", "draft"))
+
+
+def state_of(count):
+    return next(c["state"] for c in owner.call("erp_inventory", "list_counts", {}) if key_of(c["id"]) == key_of(count["id"]))
+
+
+for _ in range(90):
+    if state_of(long) == "posted":
+        break
+    time.sleep(1)
+check("the background jobs finish the count", state_of(long) == "posted", state_of(long))
+quantities = sorted(on_hand(i, many)[0] for i in items)
+check("every line was adjusted once", quantities == [4] * 15 + [6] * 15, quantities)
+
 passed = sum(1 for _, ok in results if ok)
 print(f"\n{passed}/{len(results)} checks passed (run {RUN})")
 sys.exit(0 if passed == len(results) else 1)

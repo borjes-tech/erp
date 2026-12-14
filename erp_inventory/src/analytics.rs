@@ -6,9 +6,10 @@
 //!   had no usage in the year are shown apart as *No movement*.
 //! * **Turnover** is usage over the stock value held today, so it is an approximation (the platform keeps no
 //!   daily stock history to average over).
-//! * **Cycle counts**: A items every 90 days, B every 180, the rest every 365, measured from the last posted count.
+//! * **Cycle counts**: A items every 90 days, B every 180, the rest every 365, measured from the last posted count in
+//!   each warehouse that holds the item; one warehouse left out makes the item due.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aether_sdk::dates::{Duration, NaiveDate};
 use aether_sdk::db::Filter;
@@ -52,6 +53,7 @@ struct ItemFacts {
     usage: f64,
     last_issue: Option<NaiveDate>,
     last_count: Option<NaiveDate>,
+    holding: BTreeSet<String>,
     class: &'static str,
 }
 
@@ -69,7 +71,13 @@ fn class_days(class: &str) -> i64 {
     }
 }
 
-fn analyse(filters: Option<&Value>) -> Result<Analysis> {
+/// The oldest of the last counts in the warehouses `holding` the item: never, when one of them has none.
+fn oldest_count(holding: &BTreeSet<String>, counted: Option<&BTreeMap<String, NaiveDate>>) -> Option<NaiveDate> {
+    holding.iter().map(|w| counted.and_then(|c| c.get(w)).copied()).min().flatten()
+}
+
+/// `only` measures "last counted" in that one warehouse.
+fn analyse(filters: Option<&Value>, only: Option<&str>) -> Result<Analysis> {
     let today_d = aether_sdk::dates::parse_date(&today()?)?;
     let d = load(filters)?;
     let mut facts: BTreeMap<String, ItemFacts> = BTreeMap::new();
@@ -77,6 +85,7 @@ fn analyse(filters: Option<&Value>) -> Result<Analysis> {
         let f = facts.entry(key(&h.item).to_string()).or_default();
         f.qty += h.qty;
         f.value += h.value;
+        f.holding.insert(key(&h.warehouse).to_string());
     }
 
     // Issues: posted moves of this company, then their lines.
@@ -115,26 +124,31 @@ fn analyse(filters: Option<&Value>) -> Result<Analysis> {
 
     // Last posted count per item.
     let counts = all_pages("stock_count", Filter::eq("state", "posted").and(Filter::gte("count_date", lookback.as_str())))?;
-    let count_dates: BTreeMap<String, Option<NaiveDate>> = counts
+    let count_dates: BTreeMap<String, (String, NaiveDate)> = counts
         .iter()
         .filter(|c| text(c, "company") == Some(d.company.as_str()))
-        .filter_map(|c| Some((key(text(c, "id")?).to_string(), date_of(text(c, "count_date")))))
+        .filter_map(|c| Some((key(text(c, "id")?).to_string(), (key(text(c, "warehouse")?).to_string(), date_of(text(c, "count_date"))?))))
         .collect();
+    // Item, then warehouse, to the last day it was counted there.
+    let mut counted: BTreeMap<String, BTreeMap<String, NaiveDate>> = BTreeMap::new();
     if !count_dates.is_empty() {
         let count_ids: Vec<String> = counts.iter().filter_map(|c| text(c, "id").map(str::to_string)).collect();
-        let count_lines = lines_of("stock_count_line", "count", &count_ids)?;
-        for l in &count_lines {
+        for l in &lines_of("stock_count_line", "count", &count_ids)? {
             // A sheet line left blank was not counted.
             if l.get("counted_qty").map_or(true, Value::is_null) {
                 continue;
             }
             let (Some(count), Some(item)) = (text(l, "count"), text(l, "item")) else { continue };
-            let Some(Some(date)) = count_dates.get(key(count)) else { continue };
-            let f = facts.entry(key(item).to_string()).or_default();
-            if f.last_count.map_or(true, |x| *date > x) {
-                f.last_count = Some(*date);
-            }
+            let Some((warehouse, date)) = count_dates.get(key(count)) else { continue };
+            let day = counted.entry(key(item).to_string()).or_default().entry(warehouse.clone()).or_insert(*date);
+            *day = (*day).max(*date);
         }
+    }
+    for (item, f) in facts.iter_mut() {
+        if let Some(w) = only {
+            f.holding = BTreeSet::from([w.to_string()]);
+        }
+        f.last_count = oldest_count(&f.holding, counted.get(item));
     }
 
     // ABC over the items that had usage.
@@ -177,9 +191,19 @@ impl Analysis {
     }
 }
 
-/// The keys of `company`'s items that are due for a cycle count, the most overdue first.
-pub(crate) fn due_items(company: &str) -> Result<Vec<String>> {
-    Ok(analyse(Some(&json!({ "company": company })))?.due().into_iter().map(|(item, _, _)| item.clone()).collect())
+/// For a count sheet: the keys of `company`'s items due for a cycle count in `warehouse`, the most overdue first, and
+/// each (item, lot) in stock there.
+pub(crate) fn sheet_data(company: &str, warehouse: &str) -> Result<(Vec<String>, Vec<(String, Option<String>)>)> {
+    let a = analyse(Some(&json!({ "company": company })), Some(key(warehouse)))?;
+    let due = a.due().into_iter().map(|(item, _, _)| item.clone()).collect();
+    let stock = a
+        .d
+        .held
+        .iter()
+        .filter(|h| key(&h.warehouse) == key(warehouse))
+        .map(|h| (h.item.clone(), Some(h.lot.clone()).filter(|lot| !lot.is_empty())))
+        .collect();
+    Ok((due, stock))
 }
 
 fn since(date: Option<NaiveDate>, today: NaiveDate) -> String {
@@ -188,7 +212,7 @@ fn since(date: Option<NaiveDate>, today: NaiveDate) -> String {
 
 fn board(input: BoardInput) -> Result<Value> {
     require_reader()?;
-    let a = analyse(input.filters.as_ref())?;
+    let a = analyse(input.filters.as_ref(), None)?;
     let d = &a.d;
     let cur = Some(d.currency.as_str()).filter(|c| !c.is_empty());
 
@@ -295,7 +319,7 @@ fn board(input: BoardInput) -> Result<Value> {
 /// The items in one ABC class: stock held, usage in the year and turns.
 fn drill(input: DrillInput) -> Result<Value> {
     require_reader()?;
-    let a = analyse(input.filters.as_ref())?;
+    let a = analyse(input.filters.as_ref(), None)?;
     let wanted = input.segment.as_ref().and_then(|s| s.get("abc")).and_then(Value::as_str).map(String::from);
     let mut rows: Vec<(&String, &ItemFacts)> = a.held().filter(|(_, f)| wanted.as_deref().map_or(true, |w| f.class == w)).collect();
     rows.sort_by(|x, y| y.1.usage.partial_cmp(&x.1.usage).unwrap_or(std::cmp::Ordering::Equal).then(y.1.value.partial_cmp(&x.1.value).unwrap_or(std::cmp::Ordering::Equal)));
@@ -331,5 +355,21 @@ handler! {
     /// The items behind one ABC class.
     fn analytics_board_drill(input: Option<DrillInput>) -> Value {
         drill(input.unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_item_is_as_counted_as_its_least_counted_warehouse() {
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 1, d).unwrap();
+        let held = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<BTreeSet<_>>();
+        let counted = BTreeMap::from([("main".to_string(), day(9)), ("shop".to_string(), day(3))]);
+        assert_eq!(oldest_count(&held(&["main", "shop"]), Some(&counted)), Some(day(3)));
+        assert_eq!(oldest_count(&held(&["main"]), Some(&counted)), Some(day(9)));
+        assert_eq!(oldest_count(&held(&["main", "van"]), Some(&counted)), None);
+        assert_eq!(oldest_count(&held(&["main"]), None), None);
     }
 }

@@ -1,5 +1,13 @@
 <page roles="stock_reader,stock_user,stock_admin" route="/erp/inventory/counts/{id}" title="Counted lines" model="stock_count_line" menu="false">
-  <view type="list" model="stock_count_line" source="list_count_lines" create="/erp/inventory/counts/{id}/new" create_label="Count an item">
+  <modal name="line" title="Count an item" edit_title="Counted quantity" label="Count an item">
+    <view type="form" function="set_count_line" submit="Save" success="Saved" edit_source="get_count_line" edit_function="update_count_line" edit_submit="Save" edit_success="Saved">
+      <field name="item" label="Item" required="true" source="erp_item.search_items" optionLabel="name" entity="items"/>
+      <field name="lot" label="Lot or serial"/>
+      <field name="counted_qty" label="Counted quantity" required="true" fieldType="float"/>
+      <field name="unit_cost" label="Unit cost (for a gain)" fieldType="float"/>
+    </view>
+  </modal>
+  <view type="list" model="stock_count_line" source="list_count_lines" edit="line">
     <columns>
       <column field="item" label="Item"/>
       <column field="lot" label="Lot"/>

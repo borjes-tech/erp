@@ -41,7 +41,7 @@ Move kinds: `receipt`, `issue`, `transfer`, `adjust`, `manufacture_consume`, `ma
 
 - **Serials:** `tracking = serial` items take one line per unit, with the serial as the lot; a serial that still has quantity on hand cannot be received again. Lots and serials get a `stock_lot` master row on first receipt; the expiry is the line's `expiry_date`, else the item's `expiry_days` from the move date.
 - **Expiry:** an expired lot cannot be issued or consumed. `suggest_lots` returns on-hand lots and a first-expired-first-out picking plan; `expiring_lots` lists what expires within a window.
-- **Counts:** `post_count` compares counted with on-hand per `(item, lot)` and posts gains and losses as two adjustments (gains cost from the line, else the newest layer, else standard). Uncounted items are untouched. `create_count_sheet` starts a count with a line for everything in the warehouse that is due for counting (A every 90 days, B 180, others 365), up to 200; lines left without a quantity are not posted.
+- **Counts:** `post_count` compares counted with on-hand per `(item, lot)` and posts gains and losses as two adjustments (gains cost from the line, else the newest layer, else standard). Uncounted items are untouched. `create_count_sheet` starts a count with a line for everything in the warehouse that is due for counting (A every 90 days, B 180, others 365, measured in each warehouse); lines left without a quantity are not posted. The sheet gets 25 lines at once and `fill_count_sheet` jobs add the rest. Clicking a line enters its quantity. `post_count` posts 8 lines a call (a call's fuel does not cover many more) and queues the rest as jobs that run as the person who posted; a posted line has a `system_qty` and cannot change, and a partly posted count stays draft and cannot be cancelled. If a batch fails, posting again shows why.
 - **Landed cost:** `post_landed_cost` shares the charges over the receipt's lines (by value or qty), adds the part still on hand to the open layers' value and unit cost, and takes the part for goods already issued to cost of sales (standard-cost layers take it as variance). It emits `stock_revalued`. A receipt with posted landed cost cannot be voided. History rows (`value_in`, line values) are not rewritten.
 
 ## Scrap
@@ -60,7 +60,7 @@ Move kinds: `receipt`, `issue`, `transfer`, `adjust`, `manufacture_consume`, `ma
 
 **Lots:** `warehouse_stock` (on hand per item and lot for one warehouse), `set_lot`, `get_lot`, `suggest_lots`, `expiring_lots`
 
-**Counts:** `create_count`, `create_count_sheet`, `set_count_line`, `post_count`, `cancel_count`
+**Counts:** `create_count`, `create_count_sheet`, `set_count_line`, `get_count_line`, `update_count_line`, `post_count`, `cancel_count`
 
 **Landed cost:** `create_landed_cost`, `add_landed_charge`, `post_landed_cost`, `get_landed_cost`
 
