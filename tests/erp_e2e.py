@@ -562,6 +562,27 @@ for plugin, parents, lists in [
         except Failed as failure:
             check(f"{name} answers the same for the key alone", False, failure.data.get("detail") or failure.data)
 
+# ---------------------------------------------------------------------------------------------------------------
+print("15. count sheet: what is due gets a line each, and a line left blank changes nothing")
+shelf = owner.call("erp_inventory", "create_warehouse", {"code": f"cs{RUN}", "name": f"Shelf {RUN}", "company": CO})["id"]
+refused("an empty warehouse has nothing to count", lambda: owner.call("erp_inventory", "create_count_sheet", {"company": CO, "warehouse": shelf}), ("due",))
+first, second = make_item("cs1", "Counted"), make_item("cs2", "Left blank")
+stock_in = owner.call("erp_inventory", "draft_receipt", {"company": CO, "posting_date": D0, "currency": "USD"})
+for item in (first, second):
+    owner.call("erp_inventory", "add_line", {"move": stock_in["id"], "item": item["id"], "qty": "5", "warehouse": shelf, "unit_cost": "2.00"})
+owner.call("erp_inventory", "post_move", {"id": stock_in["id"]})
+sheet = owner.call("erp_inventory", "create_count_sheet", {"company": CO, "warehouse": shelf})
+lines = owner.call("erp_inventory", "list_count_lines", {"id": sheet["id"]})
+check("a line for each item never counted, with no quantity yet", len(lines) == 2 and all(l.get("counted_qty") is None for l in lines), lines)
+refused("a blank sheet cannot be posted", lambda: owner.call("erp_inventory", "post_count", {"id": sheet["id"]}), ("count something",))
+owner.call("erp_inventory", "set_count_line", {"count": sheet["id"], "item": first["id"], "counted_qty": "4"})
+posted = owner.call("erp_inventory", "post_count", {"id": sheet["id"]})
+check("posting reports the line left blank", posted["uncounted"] == 1, posted)
+check("the counted item is adjusted, the blank one is not", (on_hand(first, shelf)[0], on_hand(second, shelf)[0]) == (4, 5), (on_hand(first, shelf), on_hand(second, shelf)))
+again = owner.call("erp_inventory", "create_count_sheet", {"company": CO, "warehouse": shelf})
+left = owner.call("erp_inventory", "list_count_lines", {"id": again["id"]})
+check("the next sheet asks only for the item still not counted", len(left) == 1 and left[0]["item"].split(":")[-1] == second["id"].split(":")[-1], left)
+
 passed = sum(1 for _, ok in results if ok)
 print(f"\n{passed}/{len(results)} checks passed (run {RUN})")
 sys.exit(0 if passed == len(results) else 1)

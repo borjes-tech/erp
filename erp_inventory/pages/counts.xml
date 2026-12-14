@@ -1,4 +1,7 @@
 <page roles="stock_reader,stock_user,stock_admin" route="/erp/inventory/counts" title="Stock counts" model="stock_count" menu="false">
+  <buttonbox>
+    <button label="Count what is due" href="/erp/inventory/counts/sheet" variant="secondary"/>
+  </buttonbox>
   <view type="list" model="stock_count" source="list_counts" open="/erp/inventory/counts/{id}" create="/erp/inventory/counts/new" create_label="New count">
     <search/>
     <columns>

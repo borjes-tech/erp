@@ -37,7 +37,6 @@
       "name": "counted_qty",
       "label": "%counted_qty%",
       "type": "decimal",
-      "required": true,
       "scale": 6
     },
     {

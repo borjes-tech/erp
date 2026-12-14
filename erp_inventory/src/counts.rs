@@ -4,7 +4,9 @@ use aether_sdk::dates::parse_date;
 use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
-use crate::common::{id_of, qty_of, require, require_user, text, today, valuation_for, value_of, Record};
+use crate::analytics::due_items;
+use crate::board_kit::key;
+use crate::common::{all_pages, id_of, qty_of, require, require_user, text, today, valuation_for, value_of, Record};
 use crate::moves::{api_add_line, api_draft, api_post, open_layers};
 use crate::rules::{QTY_SCALE, VALUE_SCALE};
 
@@ -59,6 +61,53 @@ fn do_create_count(input: CreateCount) -> Result<Record> {
         data["note"] = json!(n.trim());
     }
     db::create("stock_count", &data).map_err(|e| e.or("could not start the count"))
+}
+
+/// Lines on one count sheet.
+/// shortcut: a sheet stops at 200 lines, post it and make the next; raise it if people ask (a transaction holds 500).
+const SHEET_LINES: usize = 200;
+
+/// What goes on a sheet: each (item, lot) in stock here whose item is due, in the order the items are due.
+fn sheet_rows(due: &[String], stock: &[(String, Option<String>)]) -> Vec<(String, Option<String>)> {
+    let mut rows: Vec<(usize, &(String, Option<String>))> = stock
+        .iter()
+        .filter_map(|row| Some((due.iter().position(|item| item == key(&row.0))?, row)))
+        .collect();
+    rows.sort();
+    rows.dedup();
+    rows.into_iter().take(SHEET_LINES).map(|(_, row)| row.clone()).collect()
+}
+
+/// A new count with a line, still to be counted, for everything in the warehouse that is due.
+fn do_create_count_sheet(input: CreateCount) -> Result<Record> {
+    require_user()?;
+    let company = id_of(&require("company.company", &input.company, "company")?)?.to_string();
+    let warehouse = id_of(&require("stock_warehouse", &input.warehouse, "warehouse")?)?.to_string();
+    let layers = all_pages(
+        "stock_layer",
+        aether_sdk::db::Filter::eq("company", company.as_str())
+            .and(aether_sdk::db::Filter::eq("warehouse", warehouse.as_str()))
+            .and(aether_sdk::db::Filter::gt("remaining_qty", 0)),
+    )?;
+    let stock: Vec<(String, Option<String>)> = layers
+        .iter()
+        .filter_map(|l| Some((text(l, "item")?.to_string(), text(l, "lot").filter(|lot| !lot.is_empty()).map(str::to_string))))
+        .collect();
+    let rows = sheet_rows(&due_items(&company)?, &stock);
+    if rows.is_empty() {
+        return Err(Error::msg("nothing in this warehouse is due for counting"));
+    }
+    let count = do_create_count(input)?;
+    let mut tx = db::transaction();
+    for (item, lot) in rows {
+        let mut line = json!({ "count": id_of(&count)?, "item": item });
+        if let Some(lot) = lot {
+            line["lot"] = json!(lot);
+        }
+        tx = tx.create("stock_count_line", &line);
+    }
+    tx.run().map_err(|e| e.or("could not fill in the count sheet"))?;
+    Ok(count)
 }
 
 fn do_set_count_line(mut input: CountLine) -> Result<Record> {
@@ -158,9 +207,6 @@ fn do_post_count(mut input: Id) -> Result<Value> {
     let warehouse = text(&count, "warehouse").unwrap_or_default().to_string();
     let date = text(&count, "count_date").unwrap_or_default().to_string();
     let lines: Vec<Record> = db::find("stock_count_line").filter("count", id_of(&require("stock_count", &input.id, "count")?)?).limit(2000).all()?;
-    if lines.is_empty() {
-        return Err(Error::msg("count something before posting"));
-    }
 
     struct Diff {
         line_id: String,
@@ -169,6 +215,13 @@ fn do_post_count(mut input: Id) -> Result<Value> {
         system: Decimal,
         diff: Decimal,
         cost: Option<Decimal>,
+    }
+    // A sheet starts with nothing counted: an empty line says nothing about the stock and must not write it off.
+    let uncounted = lines.len();
+    let lines: Vec<&Record> = lines.iter().filter(|l| l.get("counted_qty").is_some_and(|v| !v.is_null())).collect();
+    let uncounted = uncounted - lines.len();
+    if lines.is_empty() {
+        return Err(Error::msg("count something before posting"));
     }
     let mut diffs = Vec::new();
     for line in &lines {
@@ -240,6 +293,7 @@ fn do_post_count(mut input: Id) -> Result<Value> {
         "gains": move_up,
         "losses": move_down,
         "lines": diffs.len(),
+        "uncounted": uncounted,
         "unchanged": diffs.iter().filter(|d| d.diff.is_zero()).count(),
     }))
 }
@@ -256,7 +310,23 @@ fn do_cancel_count(mut input: Id) -> Result<Record> {
 
 handler! {
     fn create_count(input: CreateCount) -> Record { do_create_count(input) }
+    fn create_count_sheet(input: CreateCount) -> Record { do_create_count_sheet(input) }
     fn set_count_line(input: CountLine) -> Record { do_set_count_line(input) }
     fn post_count(input: Id) -> Value { do_post_count(input) }
     fn cancel_count(input: Id) -> Record { do_cancel_count(input) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sheet_lists_the_due_stock_of_the_warehouse_once_in_due_order() {
+        let row = |item: &str, lot: Option<&str>| (item.to_string(), lot.map(str::to_string));
+        let due = ["late".to_string(), "later".to_string()];
+        // Two layers of one lot are one line; an item that is not due is left out.
+        let stock = [row("t:later", None), row("t:late", Some("B")), row("t:late", Some("A")), row("t:late", Some("A")), row("t:fresh", None)];
+        assert_eq!(sheet_rows(&due, &stock), [row("t:late", Some("A")), row("t:late", Some("B")), row("t:later", None)]);
+        assert!(sheet_rows(&[], &stock).is_empty());
+    }
 }

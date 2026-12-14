@@ -2,6 +2,11 @@
 
 Notable changes to the Aether ERP plugins, newest first. Dates are commit dates.
 
+## 2026-12-14
+- `erp_inventory` 0.2.0: "Count what is due" on Stock counts makes a count sheet for a warehouse: a line for each item and lot not counted within its schedule, ready to fill in. A count line may now have no quantity yet, and posting leaves such lines alone.
+- `erp_inventory` 0.2.0: fix inventory analytics and dashboards ignoring everything past the first 1000 rows.
+- Workspace 0.2.0.
+
 ## 2026-12-13
 - Fix: on document pages (orders, invoices, bills, BOMs, price lists, items, inspections, sales) the line tables failed to load and buttons such as Confirm failed, because the page sends the record's key and filters and saves need the full id. `erp_inventory` 0.1.2, `erp_item` 0.1.1, `erp_manufacturing` 0.1.1, `erp_pos` 0.1.2, `erp_pricing` 0.1.1, `erp_procurement` 0.1.2, `erp_quality` 0.1.1, `erp_replenishment` 0.1.1, `erp_selling` 0.1.2, `erp_warehouse` 0.1.1.
 - Fix: the warehouse dropdown on the scrap, bin, pick and putaway forms failed to load (`erp_inventory` 0.1.2: `list_warehouses` no longer requires a company).

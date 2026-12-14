@@ -83,7 +83,8 @@ pub fn valuation_for(item: &str, company: &str, as_of: &str) -> Result<(String, 
 
 /// Every record of `model` matching `filter`, read in pages so no table size cuts the answer short.
 pub fn all_pages(model: &str, filter: aether_sdk::db::Filter) -> Result<Vec<Record>> {
-    const PAGE: u32 = 2000;
+    // The platform returns at most 1000 rows a read: a larger page would look like the last one.
+    const PAGE: u32 = 1000;
     let mut all = Vec::new();
     loop {
         let page: Vec<Record> =

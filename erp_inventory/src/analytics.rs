@@ -124,6 +124,10 @@ fn analyse(filters: Option<&Value>) -> Result<Analysis> {
         let count_ids: Vec<String> = counts.iter().filter_map(|c| text(c, "id").map(str::to_string)).collect();
         let count_lines = lines_of("stock_count_line", "count", &count_ids)?;
         for l in &count_lines {
+            // A sheet line left blank was not counted.
+            if l.get("counted_qty").map_or(true, Value::is_null) {
+                continue;
+            }
             let (Some(count), Some(item)) = (text(l, "count"), text(l, "item")) else { continue };
             let Some(Some(date)) = count_dates.get(key(count)) else { continue };
             let f = facts.entry(key(item).to_string()).or_default();
@@ -157,6 +161,25 @@ impl Analysis {
     fn held(&self) -> impl Iterator<Item = (&String, &ItemFacts)> {
         self.facts.iter().filter(|(_, f)| f.value > 0.0 || f.qty > 0.0)
     }
+
+    /// The items not counted within their class's schedule, with the days since: longest waiting first, then by value.
+    fn due(&self) -> Vec<(&String, &ItemFacts, i64)> {
+        let mut due: Vec<(&String, &ItemFacts, i64)> = self
+            .held()
+            .filter(|(_, f)| f.value > 0.0)
+            .filter_map(|(k, f)| {
+                let age = f.last_count.map_or(i64::MAX, |c| (self.today - c).num_days());
+                (age > class_days(f.class)).then_some((k, f, age))
+            })
+            .collect();
+        due.sort_by(|x, y| y.2.cmp(&x.2).then(y.1.value.partial_cmp(&x.1.value).unwrap_or(std::cmp::Ordering::Equal)));
+        due
+    }
+}
+
+/// The keys of `company`'s items that are due for a cycle count, the most overdue first.
+pub(crate) fn due_items(company: &str) -> Result<Vec<String>> {
+    Ok(analyse(Some(&json!({ "company": company })))?.due().into_iter().map(|(item, _, _)| item.clone()).collect())
 }
 
 fn since(date: Option<NaiveDate>, today: NaiveDate) -> String {
@@ -235,15 +258,7 @@ fn board(input: BoardInput) -> Result<Value> {
         .collect();
 
     // Cycle counts due.
-    let mut due: Vec<(&String, &ItemFacts, i64)> = a
-        .held()
-        .filter(|(_, f)| f.value > 0.0)
-        .filter_map(|(k, f)| {
-            let age = f.last_count.map_or(i64::MAX, |c| (a.today - c).num_days());
-            (age > class_days(f.class)).then_some((k, f, age))
-        })
-        .collect();
-    due.sort_by(|x, y| y.2.cmp(&x.2).then(y.1.value.partial_cmp(&x.1.value).unwrap_or(std::cmp::Ordering::Equal)));
+    let due = a.due();
     let due_rows: Vec<Value> = due
         .iter()
         .take(ROWS)
