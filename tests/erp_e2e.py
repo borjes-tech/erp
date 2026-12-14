@@ -626,6 +626,37 @@ check("the background jobs finish the count", state_of(long) == "posted", state_
 quantities = sorted(on_hand(i, many)[0] for i in items)
 check("every line was adjusted once", quantities == [4] * 15 + [6] * 15, quantities)
 
+# ---------------------------------------------------------------------------------------------------------------
+print("16. long documents: nothing is delivered or ordered twice")
+depot = owner.call("erp_inventory", "create_warehouse", {"code": f"ld{RUN}", "name": f"Depot {RUN}", "company": CO})["id"]
+goods = [make_item(f"ld{i}x", "Long") for i in range(20)]
+m = owner.call("erp_inventory", "draft_receipt", {"company": CO, "posting_date": D0, "currency": "USD"})
+for item in goods:
+    owner.call("erp_inventory", "add_line", {"move": m["id"], "item": item["id"], "qty": "5", "warehouse": depot, "unit_cost": "2.00"})
+owner.call("erp_inventory", "post_move", {"id": m["id"]})
+quoted = owner.call("erp_selling", "create_quotation", {"company": CO, "customer": customer["id"], "currency": "USD", "quote_date": D0, "valid_until": "2099-12-31", "warehouse": depot})
+for item in goods:
+    owner.call("erp_selling", "add_quotation_line", {"quotation": quoted["id"], "item": item["id"], "qty": "2", "unit_price": "7.00"})
+owner.call("erp_selling", "send_quotation", {"id": quoted["id"]})
+answers = all_at_once([lambda: owner.call("erp_selling", "convert_quotation_to_so", {"id": quoted["id"]}) for _ in range(3)])
+made = [a for a in answers if not isinstance(a, Failed)]
+check("converted three times at once, one order is made", len(made) == 1, answers)
+order = made[0]["so"]
+order_lines = owner.call("erp_selling", "list_so_lines", {"id": order["id"]})
+check("the order has the quoted lines and total", len(order_lines) == 20 and d(order["total"]) == d(made[0]["quotation"]["total"]), (len(order_lines), order.get("total")))
+owner.call("erp_selling", "confirm_so", {"id": order["id"]})
+first = owner.call("erp_selling", "deliver_all_so", {"id": order["id"]})
+check("a long delivery sends a first note and queues the rest", first["remaining"] == 12, first.get("remaining"))
+for _ in range(90):
+    state = owner.call("erp_selling", "get_so_doc", {"id": order["id"]})["state"]
+    if state == "delivered":
+        break
+    time.sleep(1)
+check("the background jobs deliver the rest", state == "delivered", state)
+quantities = [on_hand(i, depot)[0] for i in goods]
+check("each line's stock left exactly once", quantities == [3] * 20, quantities)
+refused("there is nothing left to deliver", lambda: owner.call("erp_selling", "deliver_all_so", {"id": order["id"]}), ("already delivered",))
+
 passed = sum(1 for _, ok in results if ok)
 print(f"\n{passed}/{len(results)} checks passed (run {RUN})")
 sys.exit(0 if passed == len(results) else 1)

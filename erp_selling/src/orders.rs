@@ -2,7 +2,9 @@
 
 use aether_sdk::dates::parse_date;
 use aether_sdk::decimal::Decimal;
+use aether_sdk::context;
 use aether_sdk::prelude::*;
+use aether_sdk::scheduler;
 
 use crate::common::{
     set_line_qty, numbered, take_number, company_currency_code, dec, id_of, money_of, price_line, price_of, qty_of, require, require_customer,
@@ -82,6 +84,24 @@ struct DeliverSo {
     lines: Vec<DeliverLine>,
 }
 
+/// What an order line's delivered quantity is to become, so that a job run twice delivers nothing twice.
+#[derive(Serialize, Deserialize)]
+struct Target {
+    so_line: String,
+    upto: Decimal,
+    #[serde(default)]
+    warehouse: Option<String>,
+    #[serde(default)]
+    lot: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DeliverRest {
+    so: String,
+    delivery_date: String,
+    targets: Vec<Target>,
+}
+
 #[derive(Deserialize)]
 struct InvoiceLineIn {
     so_line: String,
@@ -98,6 +118,11 @@ struct CreateInvoice {
     #[serde(default)]
     invoice_date: Option<String>,
     lines: Vec<InvoiceLineIn>,
+}
+
+/// The key of a record id, with or without its table.
+fn key(id: &str) -> &str {
+    id.rsplit(':').next().unwrap_or(id)
 }
 
 fn so_lines(so_id: &str) -> Result<Vec<Record>> {
@@ -598,19 +623,79 @@ fn do_reserve_so(mut input: Id) -> Result<Value> {
     Ok(json!({ "so": input.id, "lines": reserve_for_order(&so)? }))
 }
 
-fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
-    require_user()?;
-    let so = require("so", &input.so, "sales order")?;
-    input.so = id_of(&so)?.to_string();
+/// Lines one delivery note takes.
+/// shortcut: a call has 10 seconds and each line is several calls to inventory, so a long delivery goes out as several
+/// delivery notes, the rest from queued jobs; raise it if posting gets cheaper.
+const DELIVERY_LINES: usize = 8;
+/// shortcut: the longest order seen to deliver; reading only the lines being delivered would lift it.
+const MAX_DELIVERY_ORDER: u64 = 100;
+
+/// Finish deliveries whose stock left but which were never marked on the order (the call stopped in between).
+fn finish_stopped_deliveries(so_id: &str) -> Result<usize> {
+    let stopped: Vec<Record> = db::find("sales_delivery").filter("so", so_id).filter("state", "draft").limit(100).all()?;
+    let mut finished = 0;
+    for delivery in &stopped {
+        let Some(move_id) = text(delivery, "stock_move") else { continue };
+        let found: Value = plugins::call("erp_inventory", "get_move", &json!({ "id": move_id }))?;
+        if found["move"]["state"] != json!("posted") {
+            continue;
+        }
+        let delivery_id = id_of(delivery)?;
+        let rows: Vec<Record> = db::find("sales_delivery_line").filter("delivery", delivery_id).limit(500).all()?;
+        let mut by_line: std::collections::BTreeMap<String, Decimal> = Default::default();
+        for row in &rows {
+            let total = by_line.entry(text(row, "so_line").unwrap_or_default().to_string()).or_insert(Decimal::zero(QTY_SCALE));
+            *total = total.checked_add(qty_of(row, "qty")?)?;
+        }
+        let mut tx = db::transaction().update_if("sales_delivery", delivery_id, &json!({ "state": "posted" }), &json!({ "state": "draft" }));
+        let mut fits = true;
+        for (line_id, qty) in &by_line {
+            let line = require("so_line", line_id, "order line")?;
+            let already = qty_of(&line, "qty_delivered")?;
+            let after = already.checked_add(qty.clone())?;
+            // Delivered again by hand since: leave it for a person rather than record more than was ordered.
+            fits &= after <= qty_of(&line, "qty")?;
+            tx = tx.update_if("so_line", line_id, &json!({ "qty_delivered": after }), &json!({ "qty_delivered": already }));
+        }
+        if fits {
+            tx.run().map_err(|e| e.or("could not finish an earlier delivery"))?;
+            finished += 1;
+        }
+    }
+    if finished > 0 {
+        refresh_so_state(so_id)?;
+    }
+    Ok(finished)
+}
+
+fn deliverable_order(so_id: &str) -> Result<Record> {
+    let so = require("so", so_id, "sales order")?;
     if matches!(text(&so, "state"), Some("draft" | "cancelled" | "closed")) {
         return Err(Error::msg("deliver a confirmed order"));
     }
+    crate::quotes::require_accepted_inspection(&so)?;
+    // Refused before anything moves: a longer order cannot be read and posted within one call.
+    if db::find::<Record>("so_line").filter("so", id_of(&so)?).count()? > MAX_DELIVERY_ORDER {
+        return Err(Error::msg(format!("an order of more than {MAX_DELIVERY_ORDER} lines cannot be delivered; split it")));
+    }
+    Ok(so)
+}
+
+fn do_deliver_so(input: DeliverSo) -> Result<Value> {
+    deliver(input, None)
+}
+
+/// `read` are the order's lines when the caller has just read them: a long order costs too much to read twice.
+fn deliver(mut input: DeliverSo, read: Option<Vec<Record>>) -> Result<Value> {
+    require_user()?;
+    let so = deliverable_order(&input.so)?;
+    input.so = id_of(&so)?.to_string();
     if input.lines.is_empty() {
         return Err(Error::msg("name what to deliver"));
     }
-    crate::quotes::require_accepted_inspection(&so)?;
-    let company_id = text(&so, "company").unwrap_or_default().to_string();
-    let customer_id = text(&so, "customer").unwrap_or_default().to_string();
+    if finish_stopped_deliveries(&input.so)? > 0 {
+        return Err(Error::msg("an earlier delivery had stopped half way and is now finished; check what is still open, then deliver that"));
+    }
     let delivery_date = match input.delivery_date {
         Some(d) => {
             parse_date(&d)?;
@@ -618,6 +703,80 @@ fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
         }
         None => today()?,
     };
+    // Every line is checked before anything moves: a long delivery is posted in parts.
+    let lines = match read {
+        Some(lines) => lines,
+        None => so_lines(&input.so)?,
+    };
+    let mut targets: Vec<Target> = Vec::new();
+    for spec in input.lines {
+        let line = lines
+            .iter()
+            .find(|l| text(l, "id").is_some_and(|id| key(id) == key(&spec.so_line)))
+            .ok_or_else(|| Error::msg("order line belongs to another sales order"))?;
+        let so_line = id_of(line)?.to_string();
+        if targets.iter().any(|t| t.so_line == so_line) {
+            return Err(Error::msg("name each order line once"));
+        }
+        let qty = spec.qty.with_scale(QTY_SCALE)?;
+        if qty.is_zero() || qty.is_negative() {
+            return Err(Error::msg("deliver quantity must be greater than zero"));
+        }
+        let already = qty_of(line, "qty_delivered")?;
+        let open = qty_of(line, "qty")?.checked_sub(already.clone())?;
+        if qty > open {
+            return Err(Error::msg(format!("cannot deliver {qty}: only {open} open on the line")));
+        }
+        targets.push(Target { so_line, upto: already.checked_add(qty)?, warehouse: spec.warehouse, lot: spec.lot });
+    }
+    deliver_part(so, lines, delivery_date, targets)
+}
+
+/// The job that carries a long delivery on.
+fn do_deliver_rest(input: DeliverRest) -> Result<Value> {
+    require_user()?;
+    let so = deliverable_order(&input.so)?;
+    finish_stopped_deliveries(id_of(&so)?)?;
+    let so = require("so", &input.so, "sales order")?;
+    let lines = so_lines(&input.so)?;
+    deliver_part(so, lines, input.delivery_date, input.targets)
+}
+
+/// Deliver the next few lines still short of their target, and queue the rest.
+fn deliver_part(so: Record, lines: Vec<Record>, delivery_date: String, targets: Vec<Target>) -> Result<Value> {
+    let so_id = id_of(&so)?.to_string();
+    let mut todo = Vec::new();
+    for t in &targets {
+        let Some(line) = lines.iter().find(|l| text(l, "id") == Some(t.so_line.as_str())) else { continue };
+        let need = t.upto.clone().checked_sub(qty_of(line, "qty_delivered")?)?;
+        if !need.is_zero() && !need.is_negative() {
+            todo.push(DeliverLine { so_line: t.so_line.clone(), qty: need, warehouse: t.warehouse.clone(), lot: t.lot.clone() });
+        }
+    }
+    if todo.is_empty() {
+        return Ok(json!({ "so": so, "remaining": 0 }));
+    }
+    let remaining = todo.len().saturating_sub(DELIVERY_LINES);
+    todo.truncate(DELIVERY_LINES);
+    let first = todo[0].so_line.clone();
+    let mut done = post_delivery(&so, &lines, &delivery_date, todo)?;
+    if remaining > 0 {
+        let user = context::current()?.actor.id.ok_or_else(|| Error::msg("sign in to deliver"))?;
+        scheduler::enqueue("deliver_rest")
+            .payload(&json!({ "so": so_id, "delivery_date": delivery_date, "targets": targets }))
+            .unique_key(&format!("deliver:{first}:{remaining}"))
+            .run_as(&user)
+            .send()?;
+    }
+    done["remaining"] = json!(remaining);
+    Ok(done)
+}
+
+/// One delivery note: the stock out, then the order marked.
+fn post_delivery(so: &Record, lines: &[Record], delivery_date: &str, specs: Vec<DeliverLine>) -> Result<Value> {
+    let so_id = id_of(so)?.to_string();
+    let company_id = text(so, "company").unwrap_or_default().to_string();
+    let customer_id = text(so, "customer").unwrap_or_default().to_string();
 
     let stock_move: Record = plugins::call(
         "erp_inventory",
@@ -625,9 +784,9 @@ fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
         &json!({
             "company": company_id,
             "posting_date": delivery_date,
-            "currency": text(&so, "currency"),
+            "currency": text(so, "currency"),
             "source_kind": "erp_selling.so",
-            "source_id": input.so,
+            "source_id": so_id,
             "source_version": 1,
         }),
     )?;
@@ -637,7 +796,7 @@ fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
         "sales_delivery",
         &json!({
             "company": company_id,
-            "so": input.so,
+            "so": so_id,
             "customer": customer_id,
             "stock_move": move_id,
             "state": "draft",
@@ -658,17 +817,17 @@ fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
     }
     let mut planned = Vec::new();
     let mut line_no = 0i64;
-    for spec in &input.lines {
-        let so_line = require("so_line", &spec.so_line, "order line")?;
-        if text(&so_line, "so") != Some(input.so.as_str()) {
-            return Err(Error::msg("order line belongs to another sales order"));
-        }
+    for spec in &specs {
+        let so_line = lines
+            .iter()
+            .find(|l| text(l, "id") == Some(spec.so_line.as_str()))
+            .ok_or_else(|| Error::msg("order line belongs to another sales order"))?;
         let qty = spec.qty.with_scale(QTY_SCALE)?;
         if qty.is_zero() || qty.is_negative() {
             return Err(Error::msg("deliver quantity must be greater than zero"));
         }
-        let ordered = qty_of(&so_line, "qty")?;
-        let already = qty_of(&so_line, "qty_delivered")?;
+        let ordered = qty_of(so_line, "qty")?;
+        let already = qty_of(so_line, "qty_delivered")?;
         let open = ordered.checked_sub(already)?;
         if qty > open {
             return Err(Error::msg(format!("cannot deliver {qty}: only {open} open on the line")));
@@ -676,10 +835,10 @@ fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
         let warehouse = spec
             .warehouse
             .clone()
-            .or_else(|| text(&so_line, "warehouse").map(str::to_string))
-            .or_else(|| text(&so, "warehouse").map(str::to_string))
+            .or_else(|| text(so_line, "warehouse").map(str::to_string))
+            .or_else(|| text(so, "warehouse").map(str::to_string))
             .ok_or_else(|| Error::msg("name a warehouse to deliver from"))?;
-        let item_id = text(&so_line, "item").unwrap_or_default();
+        let item_id = text(so_line, "item").unwrap_or_default();
         let item: Record = plugins::call("erp_item", "get_item", &json!({ "id": item_id }))?;
         let picks: Vec<(Option<String>, Decimal)> = if matches!(text(&item, "tracking"), None | Some("none")) {
             vec![(None, qty.clone())]
@@ -687,7 +846,7 @@ fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
             vec![(Some(lot.to_string()), qty.clone())]
         } else {
             // Not named: the lots the order holds first, then the rest earliest expiry first.
-            let views = lot_views(&company_id, item_id, &warehouse, &input.so)?;
+            let views = lot_views(&company_id, item_id, &warehouse, &so_id)?;
             let (plan, short) = plan_lots(&views, qty.clone())?;
             if short > Decimal::zero(QTY_SCALE) {
                 return Err(Error::msg(format!(
@@ -701,7 +860,7 @@ fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
             let mut row = json!({
                 "delivery": delivery_id,
                 "line_no": line_no + 1,
-                "so_line": id_of(&so_line)?,
+                "so_line": id_of(so_line)?,
                 "item": item_id,
                 "qty": part,
                 "warehouse": warehouse,
@@ -715,7 +874,7 @@ fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
             let _: Record = db::create("sales_delivery_line", &row)?;
         }
         planned.push(Planned {
-            so_line_id: id_of(&so_line)?.to_string(),
+            so_line_id: id_of(so_line)?.to_string(),
             qty,
             already,
             item: item_id.to_string(),
@@ -731,16 +890,28 @@ fn do_deliver_so(mut input: DeliverSo) -> Result<Value> {
         let new_d = row.already.checked_add(row.qty)?;
         tx = tx.update_if("so_line", &row.so_line_id, &json!({ "qty_delivered": new_d }), &json!({ "qty_delivered": row.already }));
     }
+    let mut complete = true;
+    for line in lines {
+        let mut delivered = qty_of(line, "qty_delivered")?;
+        if let Some(row) = planned.iter().find(|p| text(line, "id") == Some(p.so_line_id.as_str())) {
+            delivered = delivered.checked_add(row.qty.clone())?;
+        }
+        complete &= delivered >= qty_of(line, "qty")?;
+    }
+    if !complete {
+        tx = tx.update("so", &so_id, &json!({ "state": "partially_delivered" }));
+    }
     tx.run().map_err(|e| e.or("could not finish the delivery"))?;
     // The goods are out: what they were holding goes back. Stock is already posted, so a failure here
     // must not fail the delivery.
     for row in &planned {
         for (lot, part) in &row.picks {
             let tracked = lot.is_some();
-            let _ = release_for_order(&company_id, &row.item, &row.warehouse, &input.so, lot.as_deref(), tracked, Some(part.clone()));
+            let _ = release_for_order(&company_id, &row.item, &row.warehouse, &so_id, lot.as_deref(), tracked, Some(part.clone()));
         }
     }
-    let so = refresh_so_state(&input.so)?;
+    // A complete order also lets go of any hold that is left.
+    let so = if complete { refresh_so_state(&so_id)? } else { require("so", &so_id, "sales order")? };
     Ok(json!({
         "delivery": require("sales_delivery", &delivery_id, "delivery")?,
         "stock_move": posted,
@@ -1120,7 +1291,7 @@ fn do_deliver_all_so(mut input: Id) -> Result<Value> {
     if todo.is_empty() {
         return Err(Error::msg("everything on the order is already delivered"));
     }
-    do_deliver_so(DeliverSo { so: input.id, delivery_date: None, lines: todo })
+    deliver(DeliverSo { so: input.id, delivery_date: None, lines: todo }, Some(lines))
 }
 
 /// Invoice everything delivered and not yet invoiced.
@@ -1377,10 +1548,6 @@ pub(crate) fn api_create_so(input: Value) -> Result<Record> {
     do_create_so(serde_json::from_value(input).map_err(|e| Error::msg(format!("order: {e}")))?)
 }
 
-pub(crate) fn api_add_so_line(input: Value) -> Result<Record> {
-    do_add_so_line(serde_json::from_value(input).map_err(|e| Error::msg(format!("line: {e}")))?)
-}
-
 handler! {
     fn create_so(input: CreateSo) -> Record { do_create_so(input) }
     fn create_so_from_deal(input: CreateSoFromDeal) -> Record { do_create_so_from_deal(input) }
@@ -1389,6 +1556,7 @@ handler! {
     fn cancel_so(input: Id) -> Record { do_cancel_so(input) }
     fn reserve_so(input: Id) -> Value { do_reserve_so(input) }
     fn deliver_so(input: DeliverSo) -> Value { do_deliver_so(input) }
+    fn deliver_rest(input: DeliverRest) -> Value { do_deliver_rest(input) }
     fn create_invoice(input: CreateInvoice) -> Record { do_create_invoice(input) }
     fn approve_invoice(input: Id) -> Record { do_approve_invoice(input) }
     fn get_so(input: Id) -> Value { do_get_so(input) }

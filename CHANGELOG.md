@@ -3,6 +3,11 @@
 Notable changes to the Aether ERP plugins, newest first. Dates are commit dates.
 
 ## 2026-12-14
+- `erp_selling` 0.2.0: fix a long delivery timing out after the stock had left, leaving the order undelivered and taking the stock again on retry. It now goes out as delivery notes of up to 8 lines, the rest in the background, and a delivery that stopped half way is finished instead of repeated. An order of more than 100 lines is refused with a message before any stock moves. New permissions: it queues jobs, and runs them as the person who delivered.
+- `erp_selling` 0.2.0: fix "Make order" on a long quotation failing and leaving a new order behind on every try. The order's lines are now copied as quoted and saved all at once.
+- Workspace 0.4.0.
+
+## 2026-12-14
 - `erp_inventory` 0.3.0: fix posting a stock count of more than about a dozen lines failing ("ran out of fuel"). The first 8 lines post at once and the rest in the background. New permissions: it queues jobs, and runs them as the person who posted.
 - `erp_inventory` 0.3.0: click a count line to enter its quantity.
 - `erp_inventory` 0.3.0: a count sheet now lists everything due (past 25 lines, the rest are added in the background), and "due" is judged warehouse by warehouse.

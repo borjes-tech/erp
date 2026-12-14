@@ -1,7 +1,7 @@
 [workspace]
 name = "erp"
 label = "Enterprise Resource Planning"
-version = "0.3.0"
+version = "0.4.0"
 assets = "./assets"
 description = "Items, pricing, stock ledger, procurement, selling, manufacturing and replenishment."
 long_description = """

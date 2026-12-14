@@ -2,7 +2,7 @@
 name = "erp_selling"
 icon_path = "assets/logo.svg"
 label = "Selling"
-version = "0.1.2"
+version = "0.2.0"
 description = "Sales orders, deliveries from stock, and customer invoices."
 long_description = """
 Confirm a sales order, deliver through erp_inventory issues (with reservations), invoice the
@@ -13,7 +13,7 @@ See docs/design.md in this plugin (erp_selling/docs/design.md).
 authors = [{ name = "Börje's Tech", email = "info@borjestech.com" }]
 dependencies = ["erp_item", "erp_inventory", "company", "party", "uom", "currency", "crm_deal", "crm_customer", "erp_pricing"]
 optional_dependencies = ["erp_quality"]
-capabilities = ["db::query", "db::mutate", "db::transaction", "events::emit", "plugins::call", "history::read", "report::export", "communication::send", "email::send"]
+capabilities = ["db::query", "db::mutate", "db::transaction", "events::emit", "plugins::call", "history::read", "report::export", "communication::send", "email::send", "scheduler::enqueue", "scheduler::run_as"]
 access_models = [
   { name = "so", permissions = ["read", "write"] },
   { name = "so_line", permissions = ["read", "write"] },

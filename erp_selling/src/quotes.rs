@@ -5,10 +5,10 @@ use aether_sdk::decimal::Decimal;
 use aether_sdk::prelude::*;
 
 use crate::common::{
-    numbered, company_currency_code, dec, id_of, money_of, price_line, qty_of, require, require_admin, require_customer,
-    require_reader, require_user, resolve_sell_price, text, today, Record, MONEY_SCALE, QTY_SCALE,
+    numbered, company_currency_code, id_of, money_of, price_line, qty_of, require, require_admin, require_customer,
+    require_reader, require_user, resolve_sell_price, sum_lines, text, today, Record, MONEY_SCALE, QTY_SCALE,
 };
-use crate::orders::{api_add_so_line, api_create_so};
+use crate::orders::api_create_so;
 
 #[derive(Deserialize)]
 struct Id {
@@ -433,30 +433,62 @@ fn do_convert(mut input: Convert) -> Result<Value> {
     if lines.is_empty() {
         return Err(Error::msg("the quotation has no lines to order"));
     }
-    let so = api_create_so(json!({
-        "company": text(&quote, "company"),
-        "customer": text(&quote, "customer"),
-        "currency": text(&quote, "currency"),
-        "warehouse": text(&quote, "warehouse"),
-        "notes": format!("From quotation {}", text(&quote, "number").unwrap_or("")),
-        "payment_term": text(&quote, "payment_term"),
-        "price_list": text(&quote, "price_list"),
-    }))?;
-    let so_id = id_of(&so)?.to_string();
-    for line in &lines {
-        // The quoted price and discount are honoured exactly, whatever the price list says today.
-        api_add_so_line(json!({
-            "so": so_id,
-            "item": text(line, "item"),
-            "qty": qty_of(line, "qty")?,
-            "unit_price": dec(line, "unit_price", 6)?,
-            "discount_pct": dec(line, "discount_pct", 4)?,
-            "tax": text(line, "tax"),
-        }))?;
+    // One transaction holds 500 writes: the lines, and the two records that point at them.
+    if lines.len() > 498 {
+        return Err(Error::msg("an order takes at most 498 lines; split the quotation"));
     }
-    let done = db::update::<Record>("quotation", &input.id, &json!({ "state": "converted", "so": so_id }))?
-        .ok_or_else(|| Error::msg("the quotation is gone"))?;
-    Ok(json!({ "quotation": done, "so": require("so", &so_id, "sales order")? }))
+    // An empty order left by a conversion that stopped is used again, never a second one made.
+    let left = match text(&quote, "so") {
+        Some(id) => db::get::<Record>("so", id)?.filter(|so| text(so, "state") == Some("draft")),
+        None => None,
+    };
+    let left = match left {
+        Some(so) if db::find::<Record>("so_line").filter("so", id_of(&so)?).first()?.is_none() => Some(so),
+        _ => None,
+    };
+    let so = match left {
+        Some(so) => so,
+        None => {
+            let so = api_create_so(json!({
+                "company": text(&quote, "company"),
+                "customer": text(&quote, "customer"),
+                "currency": text(&quote, "currency"),
+                "warehouse": text(&quote, "warehouse"),
+                "notes": format!("From quotation {}", text(&quote, "number").unwrap_or("")),
+                "payment_term": text(&quote, "payment_term"),
+                "price_list": text(&quote, "price_list"),
+            }))?;
+            let _: Option<Record> = db::update("quotation", &input.id, &json!({ "so": id_of(&so)? }))?;
+            so
+        }
+    };
+    let so_id = id_of(&so)?.to_string();
+    // The lines are copied as quoted (price, discount, tax and amounts) and saved together with the quotation's new
+    // state: all of it happens or none of it.
+    let mut tx = db::transaction();
+    for (n, line) in lines.iter().enumerate() {
+        let mut data = json!({
+            "so": so_id,
+            "line_no": n + 1,
+            "qty_delivered": Decimal::zero(QTY_SCALE),
+            "qty_invoiced": Decimal::zero(QTY_SCALE),
+        });
+        for field in ["item", "qty", "uom", "unit_price", "discount_pct", "tax", "amount", "tax_amount"] {
+            if let Some(v) = line.get(field).filter(|v| !v.is_null()) {
+                data[field] = v.clone();
+            }
+        }
+        if let Some(warehouse) = text(&so, "warehouse") {
+            data["warehouse"] = json!(warehouse);
+        }
+        tx = tx.create("so_line", &data);
+    }
+    let (subtotal, tax_total) = sum_lines(&lines)?;
+    tx.update("so", &so_id, &json!({ "subtotal": subtotal, "tax_total": tax_total, "total": subtotal.checked_add(tax_total)? }))
+        .update_if("quotation", &input.id, &json!({ "state": "converted", "so": so_id }), &json!({ "state": text(&quote, "state") }))
+        .run()
+        .map_err(|e| e.or("could not make the order"))?;
+    Ok(json!({ "quotation": require("quotation", &input.id, "quotation")?, "so": require("so", &so_id, "sales order")? }))
 }
 
 fn do_set_credit(input: SetCredit) -> Result<Record> {

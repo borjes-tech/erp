@@ -85,3 +85,7 @@ With `reserve_on_confirm` on, `confirm_so` holds, per `(item, warehouse)`, the l
 - Does not post GL — `gl_erp` listens to invoice (and stock) events.
 - No payment collection here; pricing and tax rules live in `erp_pricing`.
 - CRM owns pipeline win/lose; this plugin only optionally seeds an SO from a deal.
+
+## Long documents
+
+A call has a fixed budget. `deliver_so` posts 8 lines as one delivery note and queues `deliver_rest` jobs (run as the same person) until each order line reaches its target; a delivery whose stock was posted but not marked is finished first, never repeated. Orders over 100 lines are refused. `convert_quotation_to_so` copies the quoted lines and saves them with the quotation's new state in one transaction.
