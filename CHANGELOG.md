@@ -2,6 +2,10 @@
 
 Notable changes to the Aether ERP plugins, newest first. Dates are commit dates.
 
+## 2026-12-25
+
+- 2026-12-25: `erp_item` 0.2.0: record pickers find an item by the beginning of any word of its name, best matches first. Needs Aether 0.6.0. Workspace 0.5.0.
+
 ## 2026-12-14
 - `erp_selling` 0.2.0: fix a long delivery timing out after the stock had left, leaving the order undelivered and taking the stock again on retry. It now goes out as delivery notes of up to 8 lines, the rest in the background, and a delivery that stopped half way is finished instead of repeated. An order of more than 100 lines is refused with a message before any stock moves. New permissions: it queues jobs, and runs them as the person who delivered.
 - `erp_selling` 0.2.0: fix "Make order" on a long quotation failing and leaving a new order behind on every try. The order's lines are now copied as quoted and saved all at once.
