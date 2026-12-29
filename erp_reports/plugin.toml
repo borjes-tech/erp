@@ -2,7 +2,8 @@
 name = "erp_reports"
 icon_path = "assets/logo.svg"
 label = "Reports"
-version = "0.1.0"
+version = "0.1.1"
+aether = ">=0.0.1, <=1.0.0"
 description = "Sales, purchase, order-status and manufacturing figures across the ERP plugins."
 long_description = """
 Read-only analysis over the ERP plugins: sales and purchases by month or by party, open orders by state,

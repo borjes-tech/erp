@@ -2,7 +2,8 @@
 name = "erp_selling"
 icon_path = "assets/logo.svg"
 label = "Selling"
-version = "0.2.0"
+version = "0.2.1"
+aether = ">=0.0.1, <=1.0.0"
 description = "Sales orders, deliveries from stock, and customer invoices."
 long_description = """
 Confirm a sales order, deliver through erp_inventory issues (with reservations), invoice the

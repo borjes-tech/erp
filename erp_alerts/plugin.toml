@@ -2,7 +2,8 @@
 name = "erp_alerts"
 icon_path = "assets/logo.svg"
 label = "Alerts"
-version = "0.1.0"
+version = "0.1.1"
+aether = ">=0.0.1, <=1.0.0"
 description = "A daily digest of what needs attention: expiring lots, late orders, overdue bills, open requests."
 long_description = """
 Each person subscribes once and chooses what they want to hear about. Every morning a scheduled sweep queues one
