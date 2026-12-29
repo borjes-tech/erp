@@ -171,6 +171,11 @@ pub fn text_card(id: &str, title: &str, body: &str) -> Value {
     json!({ "id": id, "width": 12, "card": { "kind": "text", "title": title, "text": body } })
 }
 
+/// A filter that holds one value: the board draws one at a time, so another choice replaces it.
+pub fn one_choice(name: &str, label: &str, picked: &str, options: Vec<Value>) -> Value {
+    json!({ "name": name, "label": label, "kind": "select", "single": true, "value": [picked], "options": options })
+}
+
 /// The most-used currency among `counts`, unless the person chose one that is present; with the select filter.
 /// Totals from different currencies are never added together.
 pub fn currency_filter(counts: &BTreeMap<String, usize>, chosen: Option<&Value>) -> (String, Value) {
@@ -186,5 +191,19 @@ pub fn currency_filter(counts: &BTreeMap<String, usize>, chosen: Option<&Value>)
         .or_else(|| counts.iter().max_by_key(|(_, n)| **n).map(|(c, _)| c.clone()))
         .unwrap_or_default();
     let options: Vec<Value> = counts.keys().map(|c| json!({ "value": c, "label": c })).collect();
-    (picked.clone(), json!({ "name": "currency", "label": "Currency", "kind": "select", "value": [picked], "options": options }))
+    let filter = one_choice("currency", "Currency", &picked, options);
+    (picked, filter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_currency_replaces_the_one_shown() {
+        let counts = BTreeMap::from([("EUR".to_string(), 1), ("USD".to_string(), 3)]);
+        let (picked, filter) = currency_filter(&counts, None);
+        assert_eq!((picked.as_str(), &filter["single"], &filter["value"]), ("USD", &json!(true), &json!(["USD"])));
+        assert_eq!(currency_filter(&counts, Some(&json!(["EUR"]))).0, "EUR");
+    }
 }

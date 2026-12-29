@@ -2,7 +2,7 @@
 name = "erp_inventory"
 icon_path = "assets/logo.svg"
 label = "Inventory"
-version = "0.3.1"
+version = "0.3.2"
 aether = ">=0.0.1, <=1.0.0"
 description = "The stock ledger: every stock move, cost layer and reservation, kept as a permanent record that is never edited."
 long_description = """

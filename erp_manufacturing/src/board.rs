@@ -86,7 +86,7 @@ fn load(filters: Option<&Value>) -> Result<Data> {
     let currency = if company.is_empty() { String::new() } else { company_currency_code(&company).unwrap_or_default() };
     Ok(Data {
         orders, ops, items, centres, currency,
-        company_filter: json!({ "name": "company", "label": "Company", "kind": "select", "value": [company], "options": options }),
+        company_filter: one_choice("company", "Company", &company, options),
     })
 }
 

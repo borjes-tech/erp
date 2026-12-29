@@ -2,7 +2,7 @@
 name = "erp_replenishment"
 icon_path = "assets/logo.svg"
 label = "Replenishment"
-version = "0.1.2"
+version = "0.1.3"
 aether = ">=0.0.1, <=1.0.0"
 description = "Reorder rules and shortfall requests that become purchase or manufacturing orders."
 long_description = """

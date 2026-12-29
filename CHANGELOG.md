@@ -2,6 +2,10 @@
 
 Notable changes to the Aether ERP plugins, newest first. Dates are commit dates.
 
+## 2026-12-29
+
+- 2026-12-29: `erp_inventory` 0.3.2, `erp_manufacturing` 0.1.3, `erp_pos` 0.1.4, `erp_procurement` 0.1.4, `erp_replenishment` 0.1.3, `erp_selling` 0.2.2: fix: choosing another currency or company on a dashboard did not change the figures. Each is now a list that holds one choice. Workspace 0.5.1.
+
 ## 2026-12-25
 
 - 2026-12-25: `erp_item` 0.2.0: record pickers find an item by the beginning of any word of its name, best matches first. Needs Aether 0.6.0. Workspace 0.5.0.

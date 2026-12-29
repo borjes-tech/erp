@@ -2,7 +2,7 @@
 name = "erp_manufacturing"
 icon_path = "assets/logo.svg"
 label = "Manufacturing"
-version = "0.1.2"
+version = "0.1.3"
 aether = ">=0.0.1, <=1.0.0"
 description = "Bills of materials and manufacturing orders on the stock ledger."
 long_description = """

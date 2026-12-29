@@ -84,7 +84,7 @@ fn load(filters: Option<&Value>) -> Result<Data> {
     Ok(Data {
         rules: rules.iter().filter(|r| mine(r)).cloned().collect(),
         requests: requests.iter().filter(|r| mine(r)).cloned().collect(),
-        company_filter: json!({ "name": "company", "label": "Company", "kind": "select", "value": [company.clone()], "options": options }),
+        company_filter: one_choice("company", "Company", &company, options),
         company, items, warehouses,
     })
 }
